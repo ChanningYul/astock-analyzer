@@ -1,0 +1,29 @@
+# Auto-detect text files
+* text=auto
+
+# Python
+*.py text diff=python
+
+# Shell
+*.sh text eol=lf
+
+# Go (vendor/zsxq-collector)
+*.go text diff=golang
+
+# Configs
+*.yaml text
+*.yml text
+*.toml text
+*.json text
+
+# Docs
+*.md text
+*.txt text
+
+# Binary files (keep as binary)
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
