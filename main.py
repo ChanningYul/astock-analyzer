@@ -19,6 +19,7 @@ from display.renderer import (
     MarkdownReport,
     render_top_gainers,
     render_topic_analysis,
+    render_sector_analysis,
     render_summary,
     render_llm_interpretation,
     render_news,
@@ -27,6 +28,7 @@ from display.renderer import (
     print_report,
     save_report,
 )
+from sectors.classifier import classify_topics
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +98,15 @@ def run(
                 code_weighted_count[code] = code_weighted_count.get(code, 0) + weight
 
     report = render_topic_analysis(mentions, stock_df, report)
+
+    # ── 3.5 板块热度分类 ──────────────────────────────────────
+    render_info("正在进行板块热度分类...")
+    try:
+        sector_results = classify_topics(topics, stock_df)
+    except Exception as e:
+        logger.warning("板块分类失败: %s", e)
+        sector_results = []
+    report = render_sector_analysis(sector_results, report)
 
     # ── 4. 交叉对比：涨幅榜中也在话题里被提及的 ──
     hot_codes = []

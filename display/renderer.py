@@ -4,6 +4,9 @@ from pathlib import Path
 
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.table import Table as RichTable
+from rich.panel import Panel
+from rich.text import Text
 
 # ANSI 颜色（降级/备用）
 RED = "\033[91m"
@@ -217,6 +220,64 @@ def render_news(news_list: list[dict],
             report.text(f"   *{meta}*")
         if url:
             report.link("原文链接", url)
+        report.empty()
+
+    return report
+
+
+def render_sector_analysis(sector_results, report: MarkdownReport = None) -> MarkdownReport:
+    """渲染板块分类统计"""
+    if report is None:
+        report = MarkdownReport()
+
+    report.subheading("🏷️ 板块热度榜")
+
+    if not sector_results:
+        report.text("*（暂无板块数据）*")
+        return report
+
+    # ── Markdown 表格：板块总览 ──────────────────────────────────
+    report.table_header(["板块", "提及次数", "股票数", "核心标的"])
+    for r in sector_results:
+        emoji = "📊"
+        if r.stocks:
+            top_stocks = r.stocks[:3]
+            labels = []
+            for s in top_stocks:
+                if s.name:
+                    labels.append(f"{s.name}(`{s.code}`)")
+                else:
+                    labels.append(f"`{s.code}`")
+            core = ", ".join(labels)
+        else:
+            core = "-"
+        report.table_row([
+            f"{emoji} **{r.name}**",
+            f"**{r.total_mentions}**",
+            len(r.stocks),
+            core,
+        ])
+    report.empty()
+
+    # ── 各板块详情（按提及次数降序）───────────────────────────
+    from sectors.classifier import get_sector_emoji
+    for r in sector_results:
+        emoji = get_sector_emoji(r.name)
+        report.bold(f"**{emoji} {r.name}**（共 {r.total_mentions} 次提及 / {len(r.stocks)} 只股票）")
+
+        if r.stocks:
+            report.table_header(["股票", "代码", "提及次数", "触发关键词"])
+            for s in r.stocks[:10]:  # 最多显示10只
+                label = s.name if s.name else s.code
+                keywords = "、".join(s.mentions[:5])
+                report.table_row([
+                    label,
+                    f"`{s.code}`",
+                    s.weight,
+                    keywords,
+                ])
+        else:
+            report.text("  无识别到具体股票")
         report.empty()
 
     return report
