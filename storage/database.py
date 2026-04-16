@@ -5,12 +5,15 @@ quantaly 源码归档于 `vendor/zsxq-collector/`，如需追溯 schema 请参�
 `vendor/zsxq-collector/store/` 下的 Go 定义。
 
 数据库文件路径：~/.quantaly/quantaly.db（由 quantaly 运行时自动创建）
+
+默认扫描目标星球：
+- 28855458518111 调研纪要（权重 2）
+- 51111221541414 黑马调研（权重 1）
 """
 import json
 import sqlite3
-from pathlib import Path
 from datetime import datetime, timedelta
-
+from pathlib import Path
 from typing import Optional
 
 DEFAULT_DB_PATH = Path.home() / ".quantaly" / "quantaly.db"
@@ -34,62 +37,80 @@ def get_groups(db_path: Optional[str] = None) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def get_topics(
-    group_id: Optional[int] = None,
+# ---------------------------------------------------------------------------
+# 星球权重配置（group_id → weight）
+# 28855458518111 调研纪要（权重 2）
+# 51111221541414 黑马调研（权重 1）
+# ---------------------------------------------------------------------------
+TARGET_GROUPS = {
+    28855458518111: 2,
+    51111221541414: 1,
+}
+
+
+def _parse_topic_row(row: dict) -> dict:
+    """解析 topics 表的一行记录，提取 text、group_name 和 group_id
+
+    注意：topics.group_id 列可能为 0（quantaly bug），
+    真实 group 信息在 raw JSON 的 group.group_id 字段中。
+    """
+    try:
+        raw = json.loads(row.get("raw", "{}"))
+        group_info = raw.get("group", {})
+        if "talk" in raw:
+            text = raw["talk"].get("text", "")
+        elif "question" in raw:
+            text = raw["question"].get("text", "")
+        elif "text" in raw:
+            text = raw["text"]
+        else:
+            text = ""
+        row["text"] = text
+        row["group_name"] = group_info.get("name", "未知星球")
+        row["group_id"] = group_info.get("group_id", row.get("group_id", 0))
+    except (json.JSONDecodeError, AttributeError):
+        row["text"] = ""
+        row["group_name"] = "未知星球"
+    return row
+
+
+def get_weighted_topics(
     days: int = 7,
     db_path: Optional[str] = None,
 ) -> list[dict]:
-    """获取话题列表
+    """获取加权话题列表
 
-    Args:
-        group_id: 指定星球 ID，None 则获取全部
-        days: 最近 N 天的话题
-        db_path: 数据库路径
+    从 TARGET_GROUPS 中的星球获取话题，每条记录附带 weight 字段。
+    权重：28855458518111 → 2，51111221541414 → 1。
+
+    注意：topics.group_id SQL 列可能为 0，真实 group_id 从 raw JSON 中提取。
 
     Returns:
-        list of dict with keys: topic_id, group_id, topic_type, created_at, text
+        list of dict with keys: topic_id, group_id, topic_type, created_at,
+        text, group_name, weight
     """
     conn = get_connection(db_path)
     since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
 
+    # 注意：SQL 列 group_id 可能为 0，真实值在 raw JSON 中
     query = """
         SELECT t.topic_id, t.group_id, t.topic_type, t.created_at, t.raw
         FROM topics t
         WHERE t.created_at >= ?
+        ORDER BY t.created_at DESC
     """
-    params: list = [since]
-
-    if group_id is not None:
-        query += " AND t.group_id = ?"
-        params.append(group_id)
-
-    query += " ORDER BY t.created_at DESC"
-    rows = conn.execute(query, params).fetchall()
+    rows = conn.execute(query, (since,)).fetchall()
     conn.close()
 
     results = []
     for row in rows:
         d = dict(row)
-        # 从 raw JSON 中提取正文（支持多种格式）
-        try:
-            raw = json.loads(d.get("raw", "{}"))
-            text = ""
-            # talk 类型帖子
-            if "talk" in raw:
-                text = raw["talk"].get("text", "")
-            # question/answer 类型帖子
-            elif "question" in raw:
-                text = raw["question"].get("text", "")
-            # 直接的 text 字段
-            elif "text" in raw:
-                text = raw["text"]
-            d["text"] = text
-            # 从 raw JSON 中提取星球名称
-            d["group_name"] = raw.get("group", {}).get("name", "未知星球")
-        except (json.JSONDecodeError, AttributeError):
-            d["text"] = ""
-            d["group_name"] = "未知星球"
-        results.append(d)
+        d = _parse_topic_row(d)
+        # 用 raw JSON 中解析出的 group_id 做权重过滤
+        real_gid = d.get("group_id", 0)
+        if real_gid in TARGET_GROUPS:
+            d["weight"] = TARGET_GROUPS[real_gid]
+            results.append(d)
 
     return results
 
@@ -123,8 +144,12 @@ def get_comments(
     return results
 
 
-def get_posts_by_stock(stock_code: str, days: int = 7, db_path: Optional[str] = None) -> list[dict]:
+def get_posts_by_stock(
+    stock_code: str, days: int = 7, db_path: Optional[str] = None
+) -> list[dict]:
     """按股票代码查询相关话题帖子
+
+    从 TARGET_GROUPS 中的星球获取话题，并按 group_id 附带 weight。
 
     Args:
         stock_code: 股票代码（如 '000001'）
@@ -132,67 +157,55 @@ def get_posts_by_stock(stock_code: str, days: int = 7, db_path: Optional[str] = 
         db_path: 数据库路径
 
     Returns:
-        list of dict with keys: topic_id, group_id, topic_type, created_at, text, group_name
+        list of dict with keys: topic_id, group_id, topic_type, created_at,
+        text, group_name, weight
     """
     conn = get_connection(db_path)
     since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
 
-    query = """
+    group_ids = list(TARGET_GROUPS.keys())
+    placeholders = ",".join("?" * len(group_ids))
+    query = f"""
         SELECT t.topic_id, t.group_id, t.topic_type, t.created_at, t.raw
         FROM topics t
         WHERE t.created_at >= ?
+          AND t.group_id IN ({placeholders})
+        ORDER BY t.created_at DESC
     """
-    params: list = [since]
-    rows = conn.execute(query, params).fetchall()
+    rows = conn.execute(query, [since] + group_ids).fetchall()
     conn.close()
 
     results = []
     for row in rows:
         d = dict(row)
-        try:
-            raw = json.loads(d.get("raw", "{}"))
-            text = ""
-            if "talk" in raw:
-                text = raw["talk"].get("text", "")
-            elif "question" in raw:
-                text = raw["question"].get("text", "")
-            elif "text" in raw:
-                text = raw["text"]
-            d["text"] = text
-            d["group_name"] = raw.get("group", {}).get("name", "未知星球")
-        except (json.JSONDecodeError, AttributeError):
-            d["text"] = ""
-            d["group_name"] = "未知星球"
-
-        # 按股票代码过滤：文本中包含该代码
+        d = _parse_topic_row(d)
+        d["weight"] = TARGET_GROUPS.get(d["group_id"], 1)
         if stock_code in d.get("text", ""):
             results.append(d)
 
     return results
 
 
-def get_all_text_for_extraction(days: int = 7, db_path: Optional[str] = None) -> str:
-    """获取所有话题+评论文本，用于股票代码提取"""
-    topics = get_topics(days=days, db_path=db_path)
-    parts = []
-    for t in topics:
-        if t.get("text"):
-            parts.append(t["text"])
-        comments = get_comments(topic_id=t["topic_id"], db_path=db_path)
-        for c in comments:
-            if c.get("text"):
-                parts.append(c["text"])
-    return "\n".join(parts)
-
-
 def get_topic_count(db_path: Optional[str] = None) -> dict:
-    """获取各星球的话题统计（从 topics.raw JSON 中提取星球名称）"""
-    topics = get_topics(days=9999, db_path=db_path)
+    """获取 TARGET_GROUPS 各星球的话题统计"""
+    conn = get_connection(db_path)
+    group_ids = list(TARGET_GROUPS.keys())
+    placeholders = ",".join("?" * len(group_ids))
+    query = f"""
+        SELECT t.group_id, COUNT(*) as cnt
+        FROM topics t
+        WHERE t.group_id IN ({placeholders})
+        GROUP BY t.group_id
+    """
+    rows = conn.execute(query, group_ids).fetchall()
+    conn.close()
+
+    # 查星球名称
+    groups = {g["group_id"]: g["name"] for g in get_groups(db_path)}
     counts: dict[str, int] = {}
-    for t in topics:
-        name = t.get("group_name", "未知星球")
-        counts[name] = counts.get(name, 0) + 1
-    # 按数量降序排列
+    for row in rows:
+        name = groups.get(row["group_id"], str(row["group_id"]))
+        counts[name] = row["cnt"]
     return dict(sorted(counts.items(), key=lambda x: x[1], reverse=True))
 
 
@@ -208,8 +221,8 @@ if __name__ == "__main__":
         print(f"  {name}: {cnt} topics")
 
     print(f"\n=== 最近话题 (7天) ===")
-    topics = get_topics(days=7)
-    print(f"  共 {len(topics)} 条")
+    topics = get_weighted_topics(days=7)
+    print(f"  共 {len(topics)} 条（加权）")
     for t in topics[:5]:
         preview = t.get("text", "")[:80].replace("\n", " ")
-        print(f"  [{t['group_name']}] {preview}...")
+        print(f"  [{t['group_name']} x{t['weight']}] {preview}...")

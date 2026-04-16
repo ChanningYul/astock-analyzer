@@ -6,14 +6,13 @@
 """
 import argparse
 import logging
-from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
 from fetchers.akshare_fetcher import get_top_gainers, get_stock_list
 from fetchers.news_fetcher import get_stock_news
 from extractors.stock_extractor import extract_stock_codes
-from storage.database import get_topics, get_posts_by_stock
+from storage.database import get_weighted_topics, get_posts_by_stock
 from interpreters.llm_interpreter import stock_interpret
 from pushers.feishu_pusher import FeishuPusher
 from display.renderer import (
@@ -73,25 +72,28 @@ def run(
         render_error(f"加载股票列表失败: {e}")
         stock_df = None
 
-    # ── 3. 从知识星球话题中提取股票代码 ──
+    # ── 3. 从知识星球话题中提取股票代码（加权）──
     render_info(f"正在扫描最近 {days} 天的知识星球话题...")
     try:
-        topics = get_topics(days=days)
+        topics = get_weighted_topics(days=days)
     except Exception as e:
         render_error(f"读取话题失败: {e}")
         topics = []
 
     mentions: dict = {}
-    all_mentioned_codes: list = []
+    # 加权计数：每只股票按话题来源星球权重计入
+    code_weighted_count: dict = {}
 
     for t in topics:
         text = t.get("text", "")
         if not text:
             continue
         codes = extract_stock_codes(text, stock_df)
+        weight = t.get("weight", 1)
         if codes:
             mentions[t["topic_id"]] = {"topic": t, "codes": codes}
-            all_mentioned_codes.extend(codes)
+            for code in codes:
+                code_weighted_count[code] = code_weighted_count.get(code, 0) + weight
 
     report = render_topic_analysis(mentions, stock_df, report)
 
@@ -99,15 +101,14 @@ def run(
     hot_codes = []
     if gainers_df is not None and not gainers_df.empty:
         gainers_codes = set(gainers_df["code"].tolist())
-        mentioned_set = set(all_mentioned_codes)
+        mentioned_set = set(code_weighted_count.keys())
         hot_codes = sorted(gainers_codes & mentioned_set)
 
-    # ── 5. 话题热度排名 ──
-    if all_mentioned_codes:
-        counter = Counter(all_mentioned_codes)
-        top_mentioned = counter.most_common(10)
-        # 热度排名追加到 report（作为 Markdown 文本块）
-        report.subheading("🔥 话题提及热度 TOP 10")
+    # ── 5. 话题热度排名（加权计数）──
+    if code_weighted_count:
+        top_mentioned = sorted(code_weighted_count.items(), key=lambda x: x[1], reverse=True)[:10]
+        # 热度排名追加到 report
+        report.subheading("🔥 话题提及热度 TOP 10（加权）")
         for code, cnt in top_mentioned:
             name = ""
             if stock_df is not None:

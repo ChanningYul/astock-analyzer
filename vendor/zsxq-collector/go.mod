@@ -1,4 +1,4 @@
-module github.com/ChanningYul/astock-analyzer/vendor/zsxq-collector
+module github.com/chenhg5/quantaly
 
 go 1.23.6
 

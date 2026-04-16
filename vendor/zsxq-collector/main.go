@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"syscall"
 
-	"github.com/ChanningYul/astock-analyzer/vendor/zsxq-collector/collector"
-	"github.com/ChanningYul/astock-analyzer/vendor/zsxq-collector/config"
-	"github.com/ChanningYul/astock-analyzer/vendor/zsxq-collector/store"
+	"github.com/chenhg5/quantaly/collector"
+	"github.com/chenhg5/quantaly/config"
+	"github.com/chenhg5/quantaly/store"
 )
 
 func main() {
@@ -82,6 +82,7 @@ Commands:
   groups                  List all joined groups
   collect [group_id]      Collect topics for a group (all groups if omitted)
                           Optional: --scope digests|all (default: all)
+                          Optional: --days N  (only topics in last N days)
   comments                Collect comments for all topics
   stats                   Show collection statistics
 
@@ -109,14 +110,24 @@ func cmdGroups(ctx context.Context, c *collector.Collector) {
 
 func cmdCollect(ctx context.Context, c *collector.Collector, args []string) {
 	scope := "all"
-	// parse scope from args
-	for i, a := range args {
-		if a == "--scope" && i+1 < len(args) {
+	sinceDays := 0 // 0 = no cutoff
+
+	// parse flags from args
+	filtered := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--scope" && i+1 < len(args) {
 			scope = args[i+1]
-			args = append(args[:i], args[i+2:]...)
-			break
+			i++
+			continue
 		}
+		if args[i] == "--days" && i+1 < len(args) {
+			sinceDays, _ = strconv.Atoi(args[i+1])
+			i++
+			continue
+		}
+		filtered = append(filtered, args[i])
 	}
+	args = filtered
 
 	if len(args) > 0 && args[0] != "" {
 		groupID, err := strconv.ParseInt(args[0], 10, 64)
@@ -124,7 +135,7 @@ func cmdCollect(ctx context.Context, c *collector.Collector, args []string) {
 			fmt.Printf("invalid group_id: %s\n", args[0])
 			os.Exit(1)
 		}
-		n, err := c.CollectTopics(ctx, groupID, scope)
+		n, err := c.CollectTopics(ctx, groupID, scope, sinceDays)
 		if err != nil {
 			slog.Error("collect topics", "group_id", groupID, "error", err)
 			os.Exit(1)
@@ -142,7 +153,7 @@ func cmdCollect(ctx context.Context, c *collector.Collector, args []string) {
 
 	total := 0
 	for _, g := range groups {
-		n, err := c.CollectTopics(ctx, g.GroupID, scope)
+		n, err := c.CollectTopics(ctx, g.GroupID, scope, sinceDays)
 		if err != nil {
 			slog.Error("collect topics", "group", g.Name, "error", err)
 			continue

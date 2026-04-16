@@ -8,7 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"time"
+	time "time"
 
 	"github.com/chenhg5/quantaly/store"
 )
@@ -107,9 +107,9 @@ func (c *Collector) CollectGroups(ctx context.Context) ([]Group, error) {
 	var groups []Group
 	for _, rg := range resp.Groups {
 		var g struct {
-			GroupID int64  `json:"group_id"`
-			Name    string `json:"name"`
-			Type    string `json:"type"`
+			GroupID    int64  `json:"group_id"`
+			Name       string `json:"name"`
+			Type       string `json:"type"`
 			Statistics struct {
 				Members struct {
 					Count int `json:"count"`
@@ -141,9 +141,16 @@ func (c *Collector) CollectGroups(ctx context.Context) ([]Group, error) {
 }
 
 // CollectTopics fetches all topics for a group with pagination.
-func (c *Collector) CollectTopics(ctx context.Context, groupID int64, scope string) (int, error) {
+// If sinceDays > 0, only fetches topics created within the last N days.
+func (c *Collector) CollectTopics(ctx context.Context, groupID int64, scope string, sinceDays int) (int, error) {
 	count := 0
 	var endTime string
+
+	// Calculate cutoff time for --days filter
+	var cutoff string
+	if sinceDays > 0 {
+		cutoff = time.Now().AddDate(0, 0, -sinceDays).Format(time.RFC3339)
+	}
 
 	for {
 		params := map[string]string{
@@ -173,17 +180,33 @@ func (c *Collector) CollectTopics(ctx context.Context, groupID int64, scope stri
 		for _, raw := range resp.Topics {
 			var t struct {
 				TopicID    int64  `json:"topic_id"`
-				GroupID    int64  `json:"group_id"`
+				GroupID    int64  `json:"group_id"`   // top-level may be 0; fallback to group.group_id
 				TopicType  string `json:"topic_type"` // talk, q&a, task, solution
 				Scope      string `json:"scope"`
 				CreateTime string `json:"create_time"`
+				Group      struct {
+					GroupID int64  `json:"group_id"`
+					Name    string `json:"name"`
+				} `json:"group"`
 			}
 			if err := json.Unmarshal(raw, &t); err != nil {
 				slog.Warn("skip malformed topic", "error", err)
 				continue
 			}
 
-			if err := c.store.UpsertTopic(t.TopicID, t.GroupID, t.TopicType, t.Scope, t.CreateTime, string(raw)); err != nil {
+			// Fallback: if top-level group_id is 0, use nested group.group_id
+			realGroupID := t.GroupID
+			if realGroupID == 0 {
+				realGroupID = t.Group.GroupID
+			}
+
+			// Apply --days cutoff filter
+			if cutoff != "" && t.CreateTime < cutoff {
+				slog.Info("reached cutoff", "group", groupID, "cutoff", cutoff, "last_topic_time", t.CreateTime)
+				return count, nil
+			}
+
+			if err := c.store.UpsertTopic(t.TopicID, realGroupID, t.TopicType, t.Scope, t.CreateTime, string(raw)); err != nil {
 				slog.Warn("upsert topic", "id", t.TopicID, "error", err)
 			}
 
@@ -233,7 +256,7 @@ func (c *Collector) CollectComments(ctx context.Context, topicID int64) (int, er
 
 	for _, raw := range resp.Comments {
 		var cm struct {
-			CommentID int64  `json:"comment_id"`
+			CommentID int64 `json:"comment_id"`
 			Owner     struct {
 				Name   string `json:"name"`
 				UserID int64  `json:"user_id"`
@@ -294,7 +317,7 @@ func (c *Collector) CollectAllComments(ctx context.Context) (int, error) {
 func (c *Collector) upsertAuthors(raw json.RawMessage) {
 	// Topics have "talk" or "question"/"answer" sub-objects with author info
 	var t struct {
-		Talk    json.RawMessage `json:"talk"`
+		Talk     json.RawMessage `json:"talk"`
 		Question json.RawMessage `json:"question"`
 		Answer   json.RawMessage `json:"answer"`
 	}
@@ -361,4 +384,3 @@ func (c *Collector) PublishText(ctx context.Context, groupID int64, text string)
 	slog.Info("published topic", "group_id", groupID)
 	return nil
 }
-
