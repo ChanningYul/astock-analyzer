@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/ChanningYul/astock-analyzer/vendor/zsxq-collector/store"
+	"github.com/chenhg5/quantaly/store"
 )
 
 const baseURL = "https://api.zsxq.com"

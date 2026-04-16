@@ -1,6 +1,7 @@
 # Python
 __pycache__/
 *.py[cod]
+*$py.class
 *.so
 .Python
 build/
@@ -22,32 +23,37 @@ wheels/
 # Virtual environments
 venv/
 .venv/
-ENV/
 env/
+.env
 
 # IDE
 .idea/
 .vscode/
 *.swp
 *.swo
-*~
 
-# astock-analyzer runtime cache
-.akshare*
-.astock-analyzer/
-
-# quantaly runtime (managed separately)
-.quantaly/
-
-# Data files (keep sample/example data, ignore runtime DBs)
+# Data & output
+output/
 *.db
 *.db-journal
 *.db-wal
 *.db-shm
+output/
+data/
+logs/
 
-# Logs
-*.log
+# quantaly DB (user-specific)
+.quantaly/
+
+# Binary (compiled Go binary)
+vendor/zsxq-collector/quantaly
 
 # OS
 .DS_Store
 Thumbs.db
+
+# MCP / hermes
+.hermes/
+
+# MCP config
+.mcp.json

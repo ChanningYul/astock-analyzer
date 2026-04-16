@@ -2,28 +2,26 @@
 * text=auto
 
 # Python
-*.py text diff=python
+*.py text eol=lf
 
 # Shell
 *.sh text eol=lf
 
-# Go (vendor/zsxq-collector)
-*.go text diff=golang
+# Go
+*.go text eol=lf
 
 # Configs
-*.yaml text
-*.yml text
-*.toml text
-*.json text
+*.yaml text eol=lf
+*.yml text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
 
-# Docs
-*.md text
-*.txt text
-
-# Binary files (keep as binary)
+# Binary
 *.png binary
 *.jpg binary
 *.jpeg binary
 *.gif binary
 *.ico binary
 *.pdf binary
+*.db binary

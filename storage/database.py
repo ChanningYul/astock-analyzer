@@ -1,4 +1,11 @@
-"""Quantaly 数据库读取模块 - 从知识星球数据库读取话题与评论"""
+"""Quantaly 数据库读取模块 - 从知识星球数据库读取话题与评论
+
+数据库 schema 依赖 quantaly 项目（Go）创建的表结构。
+quantaly 源码归档于 `vendor/zsxq-collector/`，如需追溯 schema 请参考
+`vendor/zsxq-collector/store/` 下的 Go 定义。
+
+数据库文件路径：~/.quantaly/quantaly.db（由 quantaly 运行时自动创建）
+"""
 import json
 import sqlite3
 from pathlib import Path
