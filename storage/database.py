@@ -49,7 +49,7 @@ TARGET_GROUPS = {
 
 
 def _parse_topic_row(row: dict) -> dict:
-    """解析 topics 表的一行记录，提取 text、group_name 和 group_id
+    """解析 topics 表的一行记录，提取完整文本、group_name 和 group_id
 
     注意：topics.group_id 列可能为 0（quantaly bug），
     真实 group 信息在 raw JSON 的 group.group_id 字段中。
@@ -57,15 +57,28 @@ def _parse_topic_row(row: dict) -> dict:
     try:
         raw = json.loads(row.get("raw", "{}"))
         group_info = raw.get("group", {})
+
+        # 收集所有 talk/text（可能有多条回复）
+        texts: list[str] = []
+        # 方式1: talk 是 dict（含 owner + text）
         if "talk" in raw:
-            text = raw["talk"].get("text", "")
-        elif "question" in raw:
-            text = raw["question"].get("text", "")
-        elif "text" in raw:
-            text = raw["text"]
-        else:
-            text = ""
-        row["text"] = text
+            talk = raw["talk"]
+            if isinstance(talk, dict):
+                texts.append(talk.get("text", ""))
+            elif isinstance(talk, list):
+                for m in talk:
+                    if isinstance(m, dict):
+                        texts.append(m.get("text", ""))
+        # 方式2: question 结构
+        if "question" in raw:
+            q = raw["question"]
+            if isinstance(q, dict):
+                texts.append(q.get("text", ""))
+        # 方式3: 直接 text 字段
+        if "text" in raw:
+            texts.append(raw["text"])
+
+        row["text"] = "\n".join(texts).strip()
         row["group_name"] = group_info.get("name", "未知星球")
         row["group_id"] = group_info.get("group_id", row.get("group_id", 0))
     except (json.JSONDecodeError, AttributeError):
