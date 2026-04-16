@@ -2,11 +2,13 @@
 
 从 AKShare 获取涨幅榜，从知识星球数据库提取话题，
 交叉分析话题中提及的股票与市场异动的关联。
+输出统一为 Markdown 格式，同时打印终端和保存到本地文件。
 """
 import argparse
 import logging
 from collections import Counter
 from datetime import datetime
+from pathlib import Path
 
 from fetchers.akshare_fetcher import get_top_gainers, get_stock_list
 from fetchers.news_fetcher import get_stock_news
@@ -15,6 +17,7 @@ from storage.database import get_topics, get_posts_by_stock
 from interpreters.llm_interpreter import stock_interpret
 from pushers.feishu_pusher import FeishuPusher
 from display.renderer import (
+    MarkdownReport,
     render_top_gainers,
     render_topic_analysis,
     render_summary,
@@ -22,12 +25,14 @@ from display.renderer import (
     render_news,
     render_error,
     render_info,
-    DIM,
-    RESET,
-    BOLD,
+    print_report,
+    save_report,
 )
 
 logger = logging.getLogger(__name__)
+
+# 默认输出目录
+DEFAULT_OUTPUT_DIR = Path.home() / ".astock-analyzer" / "output"
 
 
 def run(
@@ -36,10 +41,19 @@ def run(
     use_llm: bool = True,
     push: bool = False,
     push_webhook: str = "",
+    output_dir: Path = None,
+    save_file: bool = True,
 ):
     """主流程"""
     interpretations: dict[str, str] = {}
     all_news: list[dict] = []
+
+    # ── 共享 Markdown 报告 ──
+    report = MarkdownReport()
+    report.heading("📊 A股异动日报", 1)
+    report.bold(f"生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    report.text(f"扫描范围：最近 **{days}** 天知识星球话题 | 涨幅榜 Top **{n}**")
+    report.empty()
 
     # ── 1. 获取涨幅榜 ──
     render_info("正在获取A股涨幅榜...")
@@ -49,10 +63,7 @@ def run(
         render_error(f"获取涨幅榜失败: {e}")
         gainers_df = None
 
-    if gainers_df is not None and not gainers_df.empty:
-        render_top_gainers(gainers_df)
-    else:
-        print("\n  (涨幅榜数据为空，可能是非交易时间)")
+    report = render_top_gainers(gainers_df, report)
 
     # ── 2. 加载股票列表（用于名称匹配）──
     render_info("正在加载股票代码表...")
@@ -82,7 +93,7 @@ def run(
             mentions[t["topic_id"]] = {"topic": t, "codes": codes}
             all_mentioned_codes.extend(codes)
 
-    render_topic_analysis(mentions, stock_df)
+    report = render_topic_analysis(mentions, stock_df, report)
 
     # ── 4. 交叉对比：涨幅榜中也在话题里被提及的 ──
     hot_codes = []
@@ -90,16 +101,13 @@ def run(
         gainers_codes = set(gainers_df["code"].tolist())
         mentioned_set = set(all_mentioned_codes)
         hot_codes = sorted(gainers_codes & mentioned_set)
-        if hot_codes:
-            print(f"\n  🔥 涨幅榜中被话题提及的股票: {', '.join(hot_codes)}")
-        else:
-            print(f"\n  {DIM}(涨幅榜与话题提及暂无交叉){RESET}")
 
     # ── 5. 话题热度排名 ──
     if all_mentioned_codes:
         counter = Counter(all_mentioned_codes)
         top_mentioned = counter.most_common(10)
-        print(f"\n  {BOLD}话题提及热度 TOP 10:{RESET}")
+        # 热度排名追加到 report（作为 Markdown 文本块）
+        report.subheading("🔥 话题提及热度 TOP 10")
         for code, cnt in top_mentioned:
             name = ""
             if stock_df is not None:
@@ -107,7 +115,7 @@ def run(
                 if not matches.empty:
                     name = matches.iloc[0]
             label = f"{name}({code})" if name else code
-            print(f"    {label:<20}  提及 {cnt} 次")
+            report.bullet(f"{label}  —  提及 **{cnt}** 次")
 
     # ── 6. LLM 解读（热门交叉股票）──
     target_codes = hot_codes if hot_codes else (
@@ -131,7 +139,7 @@ def run(
 
             try:
                 result = stock_interpret(code, name, related_posts, gainers_df)
-                render_llm_interpretation(code, name, result)
+                render_llm_interpretation(code, name, result, report)
                 interpretations[code] = result
             except Exception as e:
                 logger.warning("解读 %s(%s) 失败: %s", name, code, e)
@@ -154,16 +162,25 @@ def run(
             except Exception as e:
                 logger.warning("获取 %s 新闻失败: %s", code, e)
 
-        render_news(all_news)
+        render_news(all_news, report)
 
     # ── 8. 总结 ──
     render_summary(
         gainers_count=len(gainers_df) if gainers_df is not None else 0,
         hot_codes=hot_codes,
         topic_count=len(topics),
+        report=report,
     )
 
-    # ── 9. 飞书推送 ──
+    # ── 9. 打印完整 Markdown 报告到终端 ──
+    print_report(report)
+
+    # ── 10. 保存 Markdown 文件 ──
+    if save_file:
+        final_md = report.build()
+        save_report(final_md, output_dir)
+
+    # ── 11. 飞书推送 ──
     if push and push_webhook:
         _push_report(push_webhook, gainers_df, hot_codes, interpretations, all_news)
 
@@ -178,7 +195,6 @@ def _push_report(
     """将分析报告推送到飞书"""
     pusher = FeishuPusher(webhook_url=webhook_url)
 
-    # 构建报告正文
     lines = []
     if hot_codes:
         lines.append("**热门交叉股票：** " + "、".join(hot_codes[:10]))
@@ -197,7 +213,6 @@ def _push_report(
 
     content = "\n".join(lines)
 
-    # 异动股票列表
     stock_list = []
     if gainers_df is not None and not gainers_df.empty and hot_codes:
         for _, row in gainers_df.iterrows():
@@ -219,8 +234,10 @@ def _push_report(
 
 def main():
     parser = argparse.ArgumentParser(description="A股异动解读 MVP")
-    parser.add_argument("-n", "--top", type=int, default=10, help="涨幅榜前N只 (default: 10)")
-    parser.add_argument("-d", "--days", type=int, default=7, help="扫描话题天数 (default: 7)")
+    parser.add_argument("-n", "--top", type=int, default=10,
+                        help="涨幅榜前N只 (default: 10)")
+    parser.add_argument("-d", "--days", type=int, default=7,
+                        help="扫描话题天数 (default: 7)")
     parser.add_argument("--llm", action="store_true", default=True,
                         help="调用 LLM 生成解读 (default: True，如无 API key 自动跳过)")
     parser.add_argument("--no-llm", dest="llm", action="store_false",
@@ -229,6 +246,10 @@ def main():
                         help="推送结果到飞书 (default: False)")
     parser.add_argument("--push-webhook", type=str, default="",
                         help="飞书 webhook URL")
+    parser.add_argument("--output-dir", type=str, default=None,
+                        help=f"Markdown 报告输出目录 (default: {DEFAULT_OUTPUT_DIR})")
+    parser.add_argument("--no-save", dest="save_file", action="store_false",
+                        help="不保存 Markdown 文件到本地")
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -236,8 +257,11 @@ def main():
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
     )
 
+    output_dir = Path(args.output_dir) if args.output_dir else DEFAULT_OUTPUT_DIR
+
     run(n=args.top, days=args.days, use_llm=args.llm, push=args.push,
-        push_webhook=args.push_webhook)
+        push_webhook=args.push_webhook, output_dir=output_dir,
+        save_file=args.save_file)
 
 
 if __name__ == "__main__":

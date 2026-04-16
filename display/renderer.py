@@ -1,7 +1,11 @@
-"""控制台渲染模块 - 格式化输出异动解读结果"""
+"""控制台渲染模块 - Markdown 内容生成 + Rich 终端输出"""
 from datetime import datetime
+from pathlib import Path
 
-# ANSI 颜色
+from rich.console import Console
+from rich.markdown import Markdown
+
+# ANSI 颜色（降级/备用）
 RED = "\033[91m"
 GREEN = "\033[92m"
 YELLOW = "\033[93m"
@@ -10,20 +14,78 @@ BOLD = "\033[1m"
 DIM = "\033[2m"
 RESET = "\033[0m"
 
-DIVIDER = "─" * 72
-THICK_DIVIDER = "━" * 72
+_console = Console(soft_wrap=False)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Markdown 报告构建器
+# ─────────────────────────────────────────────────────────────────────────────
+
+class MarkdownReport:
+    """统一收集所有报告内容，最后一次性生成 Markdown 文本"""
+
+    def __init__(self):
+        self._lines: list[str] = []
+
+    def heading(self, text: str, level: int = 1):
+        self._lines.append(f"{'#' * level} {text}")
+
+    def subheading(self, text: str):
+        self._lines.append(f"\n## {text}\n")
+
+    def bold(self, text: str):
+        self._lines.append(f"**{text}**")
+
+    def text(self, text: str):
+        self._lines.append(text)
+
+    def empty(self):
+        self._lines.append("")
+
+    def divider(self, char: str = "─", width: int = 72):
+        self._lines.append(char * width)
+
+    def bullet(self, text: str, indent: int = 0):
+        self._lines.append(f"{'  ' * indent}- {text}")
+
+    def table_header(self, cols: list[str]):
+        self._lines.append("| " + " | ".join(cols) + " |")
+        self._lines.append("| " + " | ".join(["---"] * len(cols)) + " |")
+
+    def table_row(self, cells: list[str]):
+        self._lines.append("| " + " | ".join(str(c) for c in cells) + " |")
+
+    def code(self, text: str, lang: str = ""):
+        self._lines.append(f"```{lang}" if lang else "```")
+        self._lines.append(text)
+        self._lines.append("```")
+
+    def link(self, text: str, url: str):
+        self._lines.append(f"[{text}]({url})")
+
+    def build(self) -> str:
+        return "\n".join(self._lines).strip() + "\n"
 
 
-def _pct_color(val: float) -> str:
-    if val > 0:
-        return RED
-    elif val < 0:
-        return GREEN
-    return RESET
+# ─────────────────────────────────────────────────────────────────────────────
+# 终端渲染（使用 rich）
+# ─────────────────────────────────────────────────────────────────────────────
 
+def _console_print(md_text: str):
+    """在终端渲染 Markdown"""
+    _console.print(Markdown(md_text))
+
+
+def _console_panel(content: str, title: str = "", style: str = "cyan"):
+    """打印一个 Panel（用于 info / error 等简短消息）"""
+    from rich.panel import Panel
+    _console.print(Panel(content, title=title, style=style, expand=False))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 工具函数
+# ─────────────────────────────────────────────────────────────────────────────
 
 def _fmt_amount(val) -> str:
-    """格式化成交额：亿 / 万"""
     try:
         v = float(val)
     except (TypeError, ValueError):
@@ -36,7 +98,6 @@ def _fmt_amount(val) -> str:
 
 
 def _fmt_volume(val) -> str:
-    """格式化成交量"""
     try:
         v = float(val)
     except (TypeError, ValueError):
@@ -48,135 +109,181 @@ def _fmt_volume(val) -> str:
     return f"{v:.0f}手"
 
 
-def render_top_gainers(df) -> None:
-    """渲染涨幅榜"""
-    print()
-    print(f"{BOLD}{CYAN}  📈  A股今日涨幅榜 TOP {len(df)}{RESET}")
-    print(f"{DIM}{DIVIDER}{RESET}")
-    header = f"  {'排名':>4}  {'代码':<8}  {'名称':<10}  {'最新价':>8}  {'涨跌幅':>8}  {'成交额':>10}"
-    print(f"{BOLD}{header}{RESET}")
-    print(f"{DIM}{DIVIDER}{RESET}")
+# ─────────────────────────────────────────────────────────────────────────────
+# 各模块渲染函数（只追加内容到 report，不打印）
+# ─────────────────────────────────────────────────────────────────────────────
 
+def render_top_gainers(df, report: MarkdownReport = None) -> MarkdownReport:
+    """渲染涨幅榜"""
+    if report is None:
+        report = MarkdownReport()
+
+    report.heading("📈 A股今日涨幅榜", 2)
+
+    if df is None or df.empty:
+        report.text("*（非交易时间或数据获取失败）*")
+        return report
+
+    report.table_header(["排名", "代码", "名称", "最新价", "涨跌幅", "成交额"])
     for rank, row in df.iterrows():
         pct = row["pct_change"]
-        color = _pct_color(pct)
         sign = "+" if pct > 0 else ""
-        line = (
-            f"  {rank:>4}  {row['code']:<8}  {row['name']:<10}"
-            f"  {row['price']:>8.2f}  "
-            f"{color}{sign}{pct:>7.2f}%{RESET}  "
-            f"{_fmt_amount(row['amount']):>10}"
-        )
-        print(line)
+        report.table_row([
+            rank,
+            row["code"],
+            row["name"],
+            f"{row['price']:.2f}",
+            f"{sign}{pct:.2f}%",
+            _fmt_amount(row["amount"]),
+        ])
+    report.empty()
+    return report
 
-    print(f"{DIM}{DIVIDER}{RESET}")
 
+def render_topic_analysis(mentions: dict, stock_df=None,
+                          report: MarkdownReport = None) -> MarkdownReport:
+    """渲染话题中提及的股票分析"""
+    if report is None:
+        report = MarkdownReport()
 
-def render_topic_analysis(mentions: dict, stock_df=None) -> None:
-    """渲染话题中提及的股票分析
+    report.heading("💬 话题异动关联分析", 2)
 
-    Args:
-        mentions: dict of {topic_id: {"topic": topic_dict, "codes": [codes]}}
-        stock_df: stock list DataFrame for name lookup
-    """
     if not mentions:
-        print(f"\n{DIM}  暂无话题提及的股票{RESET}")
-        return
+        report.text("*（暂无话题提及的股票）*")
+        return report
 
-    # Build code->name map
     code_name = {}
     if stock_df is not None:
         for _, row in stock_df.iterrows():
             code_name[row["code"]] = row["name"]
 
-    print()
-    print(f"{BOLD}{CYAN}  💬  话题异动关联分析{RESET}")
-    print(f"{DIM}{THICK_DIVIDER}{RESET}")
-
     for topic_id, data in mentions.items():
         topic = data["topic"]
         codes = data["codes"]
-        print(f"\n{BOLD}  [{topic.get('group_name', '未知星球')}]{RESET}  "
-              f"{DIM}{topic.get('created_at', '')}{RESET}")
-        text_preview = topic.get("text", "")[:120].replace("\n", " ")
-        print(f"  {text_preview}...")
+        group = topic.get("group_name", "未知星球")
+        created = topic.get("created_at", "")
+        text_preview = topic.get("text", "")[:150].replace("\n", " ")
+
+        report.bold(f"[{group}]  {created}")
+        report.text(f"> {text_preview}...")
 
         if codes:
-            code_strs = []
+            labels = []
             for c in codes:
                 name = code_name.get(c, "")
-                label = f"{CYAN}{c}{RESET}" if not name else f"{CYAN}{name}({c}){RESET}"
-                code_strs.append(label)
-            print(f"  {YELLOW}▸ 提及股票:{RESET} {'  '.join(code_strs)}")
+                labels.append(f"{name}(`{c}`)" if name else f"`{c}`")
+            report.text(f"▸ 提及股票：{', '.join(labels)}")
         else:
-            print(f"  {DIM}▸ 未识别到股票代码{RESET}")
+            report.text("▸ 未识别到股票代码")
+        report.empty()
 
-    print(f"\n{DIM}{THICK_DIVIDER}{RESET}")
-
-
-def render_summary(gainers_count: int, hot_codes: list, topic_count: int) -> None:
-    """渲染总结"""
-    print()
-    print(f"{BOLD}{CYAN}  📊  今日异动总结{RESET}")
-    print(f"{DIM}{DIVIDER}{RESET}")
-    print(f"  涨幅榜股票数: {gainers_count}")
-    print(f"  话题扫描数量: {topic_count}")
-    if hot_codes:
-        print(f"  {YELLOW}★ 热门提及代码:{RESET} {', '.join(hot_codes[:10])}")
-    else:
-        print(f"  {DIM}暂无热门提及{RESET}")
-    print(f"{DIM}{DIVIDER}{RESET}")
-    print(f"{DIM}  生成时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}{RESET}")
-    print()
+    return report
 
 
-def render_llm_interpretation(code: str, name: str, interpretation: str) -> None:
-    """格式化输出 LLM 解读结果
+def render_llm_interpretation(code: str, name: str, interpretation: str,
+                               report: MarkdownReport = None) -> MarkdownReport:
+    """渲染 LLM 解读结果"""
+    if report is None:
+        report = MarkdownReport()
 
-    Args:
-        code: 股票代码
-        name: 股票名称
-        interpretation: LLM 生成的解读文本
-    """
     label = f"{name}({code})" if name else code
-    print()
-    print(f"{BOLD}{CYAN}  🤖  LLM 解读: {label}{RESET}")
-    print(f"{DIM}{DIVIDER}{RESET}")
-    for line in interpretation.strip().splitlines():
-        print(f"  {line}")
-    print(f"{DIM}{DIVIDER}{RESET}")
+    report.heading(f"🤖 LLM 解读：{label}", 2)
+    report.code(interpretation.strip())
+    report.empty()
+    return report
 
 
-def render_news(news_list: list[dict]) -> None:
-    """格式化输出新闻列表
+def render_news(news_list: list[dict],
+                report: MarkdownReport = None) -> MarkdownReport:
+    """渲染新闻列表"""
+    if report is None:
+        report = MarkdownReport()
 
-    Args:
-        news_list: list of dict with keys: title, source, time, url (optional)
-    """
+    report.heading("📰 相关新闻", 2)
+
     if not news_list:
-        print(f"\n{DIM}  暂无相关新闻{RESET}")
-        return
+        report.text("*（暂无相关新闻）*")
+        return report
 
-    print()
-    print(f"{BOLD}{CYAN}  📰  相关新闻{RESET}")
-    print(f"{DIM}{DIVIDER}{RESET}")
     for i, news in enumerate(news_list, 1):
         title = news.get("title", "无标题")
         source = news.get("source", "")
         time_str = news.get("time", "")
         url = news.get("url", "")
 
-        meta_parts = [p for p in [source, time_str] if p]
-        meta = f" ({' | '.join(meta_parts)})" if meta_parts else ""
-        print(f"  {YELLOW}{i}.{RESET} {title}{DIM}{meta}{RESET}")
+        meta = " | ".join(p for p in [source, time_str] if p)
+        report.bold(f"{i}. {title}")
+        if meta:
+            report.text(f"   *{meta}*")
         if url:
-            print(f"     {DIM}{url}{RESET}")
-    print(f"{DIM}{DIVIDER}{RESET}")
+            report.link("原文链接", url)
+        report.empty()
+
+    return report
 
 
-def render_error(msg: str) -> None:
-    print(f"\n{RED}  ✗ 错误: {msg}{RESET}\n")
+def render_summary(gainers_count: int, hot_codes: list, topic_count: int,
+                   report: MarkdownReport = None) -> MarkdownReport:
+    """渲染总结"""
+    if report is None:
+        report = MarkdownReport()
+
+    report.heading("📊 今日异动总结", 2)
+    report.bold("统计概览")
+    report.bullet(f"涨幅榜股票数：**{gainers_count}**")
+    report.bullet(f"话题扫描数量：**{topic_count}**")
+
+    if hot_codes:
+        report.bold("\n🔥 热门交叉股票（涨幅榜中被话题提及）")
+        report.text("  " + "、".join(f"`{c}`" for c in hot_codes[:10]))
+    else:
+        report.text("\n*暂无热门交叉股票*")
+
+    report.empty()
+    report.divider()
+    report.text(f"生成时间：`{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}`")
+    return report
 
 
-def render_info(msg: str) -> None:
-    print(f"{DIM}  → {msg}{RESET}")
+def render_error(msg: str):
+    _console_panel(msg, title="❌ 错误", style="red")
+
+
+def render_info(msg: str):
+    _console_panel(msg, title="ℹ️", style="dim")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 终端打印（主入口统一调用一次，打印完整报告）
+# ─────────────────────────────────────────────────────────────────────────────
+
+def print_report(report: MarkdownReport):
+    """将完整 Markdown 报告打印到终端"""
+    _console_print(report.build())
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 报告持久化
+# ─────────────────────────────────────────────────────────────────────────────
+
+def save_report(md_content: str, output_dir: Path = None):
+    """将 Markdown 报告保存到本地文件系统
+
+    Args:
+        md_content: Markdown 文本
+        output_dir: 输出目录，默认 ~/.astock-analyzer/output/
+    """
+    if output_dir is None:
+        output_dir = Path.home() / ".astock-analyzer" / "output"
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    filename = datetime.now().strftime("%Y%m%d_%H%M%S") + ".md"
+    filepath = output_dir / filename
+
+    filepath.write_text(md_content, encoding="utf-8")
+    _console_panel(
+        f"报告已保存至\n`{filepath}`",
+        title="💾 已保存",
+        style="green",
+    )
