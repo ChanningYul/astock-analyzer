@@ -1,6 +1,7 @@
 """AKShare 行情数据获取模块"""
 import time
 import json
+import logging
 import hashlib
 from pathlib import Path
 from functools import lru_cache
@@ -8,6 +9,8 @@ from datetime import datetime
 
 import akshare as ak
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 
 # 本地缓存路径
@@ -52,12 +55,12 @@ def get_stock_list(force_refresh=False) -> pd.DataFrame:
                 data = json.load(f)
             df = pd.DataFrame(data)
             if len(df) > 5000:
-                print(f"[akshare_fetcher] Loaded {len(df)} stocks from cache")
+                logger.info("Loaded %d stocks from cache", len(df))
                 return df
         except Exception:
             pass
     
-    print("[akshare_fetcher] Fetching stock list from AKShare...")
+    logger.info("Fetching stock list from AKShare...")
     df = _retry_akshare_call(ak.stock_info_a_code_name)
     df.columns = ["code", "name"]
     df["code"] = df["code"].apply(_normalize_code)
@@ -65,7 +68,7 @@ def get_stock_list(force_refresh=False) -> pd.DataFrame:
     
     # 保存缓存
     STOCK_LIST_CACHE.write_text(df.to_json(force_ascii=False, orient="records"), encoding="utf-8")
-    print(f"[akshare_fetcher] Saved {len(df)} stocks to cache")
+    logger.info("Saved %d stocks to cache", len(df))
     
     return df
 
@@ -77,7 +80,7 @@ def get_top_gainers(n: int = 10, retry_delay: int = 3) -> pd.DataFrame:
         DataFrame with columns:
             code (6位数字), name, price, pct_change, volume, amount
     """
-    print(f"[akshare_fetcher] Fetching top {n} gainers...")
+    logger.info("Fetching top %d gainers...", n)
     
     # 获取全市场行情
     df = _retry_akshare_call(ak.stock_zh_a_spot, delay=retry_delay)

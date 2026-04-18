@@ -1,3 +1,4 @@
 akshare>=1.10.0
 pandas>=2.0.0
 rich
+requests

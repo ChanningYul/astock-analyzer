@@ -5,6 +5,7 @@
 """
 import re
 import time
+import logging
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -12,6 +13,8 @@ import akshare as ak
 import pandas as pd
 
 from fetchers.akshare_fetcher import _retry_akshare_call
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -82,17 +85,17 @@ def get_day_news(date: Optional[str] = None) -> pd.DataFrame:
             related_codes   str   内容中提及的股票代码，逗号分隔
     """
     day_str = _normalize_date(date)
-    print(f"[news_fetcher] 正在获取 {day_str} 的财经新闻...")
+    logger.info("正在获取 %s 的财经新闻...", day_str)
 
     try:
         # 东方财富 7x24 小时快讯
         raw = _retry_akshare_call(ak.stock_news_em, indicator="今日新闻")
     except Exception as e:
-        print(f"[news_fetcher] 获取新闻失败: {e}")
+        logger.warning("获取新闻失败: %s", e)
         return pd.DataFrame(columns=["date", "title", "content", "url", "related_codes"])
 
     if raw is None or raw.empty:
-        print("[news_fetcher] 未获取到新闻数据，可能为非交易日")
+        logger.info("未获取到新闻数据，可能为非交易日")
         return pd.DataFrame(columns=["date", "title", "content", "url", "related_codes"])
 
     # 统一列名 —— akshare 返回的列名可能随版本变化，做兼容处理
@@ -129,7 +132,7 @@ def get_day_news(date: Optional[str] = None) -> pd.DataFrame:
     )
     result["related_codes"] = combined_text.apply(_extract_related_codes)
 
-    print(f"[news_fetcher] 获取到 {len(result)} 条新闻")
+    logger.info("获取到 %d 条新闻", len(result))
     return result.reset_index(drop=True)
 
 
@@ -148,7 +151,7 @@ def get_stock_news(stock_code: str, days: int = 3) -> pd.DataFrame:
     Returns:
         DataFrame，列同 :func:`get_day_news`。
     """
-    print(f"[news_fetcher] 正在获取 {stock_code} 的相关新闻 (最近 {days} 天)...")
+    logger.info("正在获取 %s 的相关新闻 (最近 %d 天)...", stock_code, days)
 
     cutoff = datetime.now() - timedelta(days=days)
 
@@ -156,11 +159,11 @@ def get_stock_news(stock_code: str, days: int = 3) -> pd.DataFrame:
         # 个股新闻接口
         raw = _retry_akshare_call(ak.stock_news_em, symbol=stock_code)
     except Exception as e:
-        print(f"[news_fetcher] 获取个股新闻失败: {e}")
+        logger.warning("获取个股新闻失败: %s", e)
         return pd.DataFrame(columns=["date", "title", "content", "url", "related_codes"])
 
     if raw is None or raw.empty:
-        print(f"[news_fetcher] {stock_code} 无相关新闻")
+        logger.info("%s 无相关新闻", stock_code)
         return pd.DataFrame(columns=["date", "title", "content", "url", "related_codes"])
 
     # 兼容列名
@@ -202,7 +205,7 @@ def get_stock_news(stock_code: str, days: int = 3) -> pd.DataFrame:
 
     result["related_codes"] = stock_code
 
-    print(f"[news_fetcher] 获取到 {len(result)} 条相关新闻")
+    logger.info("获取到 %d 条相关新闻", len(result))
     return result.reset_index(drop=True)
 
 

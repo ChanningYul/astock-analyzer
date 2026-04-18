@@ -450,7 +450,7 @@ def _scan_stock_codes(text: str, stock_df) -> list[tuple[int, str, str]]:
     1. 直接正则找6位数字代码
     2. Trie 扫中文名称（返回名称所在位置，而非代码数字位置）
     """
-    from extractors.stock_extractor import _trie, _code_set
+    from extractors.stock_extractor import _trie, _code_set, _looks_like_date
 
     positions = []
     seen_codes: set[str] = set()
@@ -503,7 +503,7 @@ def classify_topics(topics: list[dict], stock_df=None) -> list[SectorResult]:
 
     关键词与股票必须在同一句子内才建立关联。
     """
-    from extractors.stock_extractor import _ensure_trie
+    from extractors.stock_extractor import _ensure_trie, _looks_like_date
 
     # 构建一次 Trie（供所有话题复用）
     _ensure_trie(stock_df)

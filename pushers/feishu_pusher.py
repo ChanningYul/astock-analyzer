@@ -5,11 +5,14 @@
 无 Webhook 时优雅降级为终端打印。
 """
 import json
+import logging
 import os
 from datetime import datetime
 from typing import Any, Optional
 
 import requests
+
+logger = logging.getLogger(__name__)
 
 
 class FeishuPusher:
@@ -45,9 +48,9 @@ class FeishuPusher:
         self.timeout: int = timeout
 
         if self.webhook_url:
-            print(f"[feishu_pusher] 已配置 Webhook，将推送消息到飞书")
+            logger.info("已配置 Webhook，将推送消息到飞书")
         else:
-            print(f"[feishu_pusher] 未配置 Webhook，消息将打印到终端（降级模式）")
+            logger.info("未配置 Webhook，消息将打印到终端（降级模式）")
 
     # ------------------------------------------------------------------
     # 内部方法
@@ -79,17 +82,17 @@ class FeishuPusher:
 
             # 飞书返回 {"code": 0} 表示成功
             if result.get("code") == 0:
-                print("[feishu_pusher] 消息发送成功")
+                logger.info("消息发送成功")
                 return True
             else:
-                print(f"[feishu_pusher] 发送失败: {result.get('msg', result)}")
+                logger.warning("发送失败: %s", result.get('msg', result))
                 return False
 
         except requests.exceptions.Timeout:
-            print("[feishu_pusher] 发送超时")
+            logger.warning("发送超时")
             return False
         except requests.exceptions.RequestException as e:
-            print(f"[feishu_pusher] 发送异常: {e}")
+            logger.warning("发送异常: %s", e)
             return False
 
     @staticmethod

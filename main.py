@@ -6,8 +6,32 @@
 """
 import argparse
 import logging
+import os
+import re
 from datetime import datetime
 from pathlib import Path
+
+
+def _load_env_file(env_path: Path) -> None:
+    """用 stdlib 解析 .env 文件并注入 os.environ。优先已存在的变量。"""
+    if not env_path.exists():
+        return
+    for line in env_path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        # 支持 A=B 和 A="..." 格式
+        m = re.match(r'^([A-Za-z_][A-Za-z0-9_]*)=(.*)$', line)
+        if m:
+            key, val = m.group(1), m.group(2).strip()
+            # 去掉引号
+            if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+                val = val[1:-1]
+            os.environ.setdefault(key, val)
+
+
+# 加载 .env（优先使用项目根目录的 .env）
+_load_env_file(Path(__file__).parent / ".env")
 
 from fetchers.akshare_fetcher import get_top_gainers, get_stock_list
 from fetchers.news_fetcher import get_stock_news
@@ -129,6 +153,16 @@ def run(
             label = f"{name}({code})" if name else code
             report.bullet(f"{label}  —  提及 **{cnt}** 次")
 
+    # ── 5.5 构建股票→板块映射（供 LLM 解读使用）──
+    stock_sector_map: dict[str, dict] = {}
+    for sr in sector_results:
+        peer_names = [s.name for s in sr.stocks if s.name]
+        for s in sr.stocks:
+            stock_sector_map[s.code] = {
+                "sector_name": sr.name,
+                "peers": [p for p in peer_names if p != s.name],
+            }
+
     # ── 6. LLM 解读（热门交叉股票）──
     target_codes = hot_codes if hot_codes else (
         gainers_df["code"].tolist()[:5] if gainers_df is not None and not gainers_df.empty else []
@@ -149,8 +183,17 @@ def run(
                 logger.warning("获取 %s 相关帖子失败: %s", code, e)
                 related_posts = []
 
+            # 获取板块信息
+            sector_info = stock_sector_map.get(code, {})
+            sector_name = sector_info.get("sector_name")
+            sector_peers = sector_info.get("peers")
+
             try:
-                result = stock_interpret(code, name, related_posts, gainers_df)
+                result = stock_interpret(
+                    code, name, related_posts, gainers_df,
+                    sector_name=sector_name,
+                    sector_peers=sector_peers,
+                )
                 render_llm_interpretation(code, name, result, report)
                 interpretations[code] = result
             except Exception as e:
