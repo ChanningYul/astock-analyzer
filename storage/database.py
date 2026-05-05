@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
-DEFAULT_DB_PATH = Path.home() / ".quantaly" / "quantaly.db"
+DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "quantaly.db"
 
 
 def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:

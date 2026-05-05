@@ -1,41 +1,71 @@
 # astock-analyzer
 
-**A股异动解读** — 从行情数据、知识星球讨论到 LLM 智能解读的完整流水线。
+A股市场信息分析系统。当前项目已从单一命令行流水线，扩展为 `FastAPI + DuckDB + Vite` 的 Web 化架构，同时保留原有 CLI 分析链路与部分兼容模块。
 
-## 项目结构
+## 项目概览
+
+系统围绕以下目标构建：
+
+- 同步 A 股实时行情与股票基础资料
+- 抓取知识星球投研内容并提取相关股票
+- 自动进行板块归类与异动分析
+- 聚合新闻与 LLM 解读
+- 通过 Web 页面展示仪表盘、股票列表和个股详情
+
+## 当前架构
+
+### 主架构（最新）
 
 ```
-astock-analyzer/
-├── main.py                    # 主入口，完整流水线
-├── requirements.txt           # Python 依赖
-│
-├── fetchers/                  # 数据获取层
-│   ├── akshare_fetcher.py     # A股实时行情（AKShare）
-│   └── news_fetcher.py        # 个股新闻抓取
-│
-├── extractors/                # 信息抽取
-│   └── stock_extractor.py     # 从文本中提取股票代码
-│
-├── storage/                   # 数据存储
-│   └── database.py           # 读取 quantaly 的 SQLite 数据库
-│
-├── interpreters/              # LLM 解读层
-│   └── llm_interpreter.py    # 调用 LLM 对异动股票生成解读
-│
-├── display/                   # 终端渲染
-│   └── renderer.py
-│
-├── pushers/                   # 推送层
-│   └── feishu_pusher.py       # 飞书 Webhook 推送
-│
-└── vendor/
-    └── zsxq-collector/         # 归档：知识星球数据采集器（原 quantaly 项目）
-        ├── main.go
-        ├── go.mod / go.sum
-        ├── collector/          # API 采集逻辑
-        ├── store/              # SQLite 持久化
-        └── config/             # 配置管理
+app/                         # Web 后端主目录
+├── main.py                  # FastAPI 入口，注册 API / CORS / 启动初始化
+├── config.py                # .env 加载与路径、Token、API Key 配置
+├── database.py              # SQLAlchemy + DuckDB 连接与 Session 管理
+├── models.py                # 核心数据表模型
+├── schemas.py               # API 请求/响应 schema
+└── services/                # 业务服务层
+    ├── market_service.py    # A股行情同步、股票列表、个股详情
+    ├── zsxq_service.py      # 知识星球登录、分组配置、话题同步
+    ├── analysis_service.py  # 板块映射、异动分析、新闻聚合
+    └── common.py            # 通用工具函数
+
+frontend/                    # Vite 前端
+├── index.html               # 单页入口
+├── package.json             # 前端脚本
+├── vite.config.js           # Vite 配置
+└── src/
+    ├── main.js              # 页面渲染、状态管理、API 调用
+    └── style.css            # 样式
+
+scripts/
+└── sync_all.py              # 后端离线全量同步脚本
 ```
+
+### 兼容保留（旧流水线）
+
+```
+main.py                      # 原命令行分析入口
+fetchers/                    # AKShare / 新闻抓取
+extractors/                  # 股票代码/名称提取
+storage/                     # 旧知识星球 SQLite 读取
+interpreters/                # LLM 解读
+display/                     # 终端与 Markdown 渲染
+pushers/                     # 飞书推送
+sectors/                     # 板块分类
+vendor/zsxq-collector/       # 归档的 Go 采集器与 SQLite schema 参考
+```
+
+## 最新改动
+
+相对旧版 CLI-only 结构，当前版本新增了以下核心能力：
+
+1. 新增 `app/` 后端，提供 FastAPI Web API。
+2. 新增 `frontend/` 前端，支持浏览器直接查看结果。
+3. 数据存储升级为 `DuckDB` 主库，并保留旧 SQLite 导入兼容。
+4. 知识星球同步支持官方 API 拉取，失败时回退本地旧库导入。
+5. 新增扫码登录引导与 `zsxq_access_token` 手动保存流程。
+6. 新增 `zsxq_groups`、`stock_analysis` 等持久化数据表。
+7. 新增 `scripts/sync_all.py`，支持不经过前端直接全量同步。
 
 ## 快速开始
 
@@ -43,91 +73,159 @@ astock-analyzer/
 
 ```bash
 pip install -r requirements.txt
+cd frontend && npm install
 ```
 
-需要 `ZSXQ_TOKEN` 环境变量（知识星球 access token）和 LLM API Key（用于异动解读）。
+### 2. 配置环境变量
 
-### 2. 采集知识星球数据（首次运行）
-
-需要先运行 `vendor/zsxq-collector/` 中的 Go 程序采集数据到 SQLite：
-
-```bash
-cd vendor/zsxq-collector
-go build -o zsxq-collector .
-
-# 列出已加入的星球
-ZSXQ_TOKEN=your_token ./zsxq-collector groups
-
-# 采集所有星球的话题
-ZSXQ_TOKEN=your_token ./zsxq-collector collect
-
-# 采集评论
-ZSXQ_TOKEN=your_token ./zsxq-collector comments
-
-# 查看统计
-ZSXQ_TOKEN=your_token ./zsxq-collector stats
-```
-
-数据默认保存到 `~/.quantaly/quantaly.db`。
-
-### 3. 运行 A股异动解读
-
-```bash
-# 基础使用（涨幅前10 + 最近7天话题 + LLM解读）
-python main.py --llm
-
-# 自定义参数
-python main.py -n 20 -d 14 --llm --push --push-webhook "https://open.feishu.cn/..."
-
-# 跳过 LLM 解读
-python main.py --no-llm
-```
-
-## 流水线说明
-
-```
-AKShare 行情 ──→ 涨幅榜 Top N
-                           │
-知识星球 SQLite ──→ 话题扫描 ──→ 股票代码提取
-        │                              │
-        │  (交叉分析)                   │
-        └─────── ← ← ← ← ← ← ← ← ← ← ←
-                        │
-               热门交叉股票
-                        │
-                        ├──→ LLM 异动解读
-                        ├──→ 相关新闻
-                        └──→ 飞书推送
-```
-
-## vendor/zsxq-collector（归档说明）
-
-此目录是原 [quantaly](https://github.com/chenhg5/quantaly) 项目的 Go 源码，已归档到此仓库不再维护。
-
-**为什么归档？**
-- Python 项目（`astock-analyzer`）通过 `storage/database.py` 直接读取 quantaly 的 SQLite 数据库
-- 知识采集功能已由 quantaly 的 Go 程序完成，数据格式稳定
-- 合并到本仓库后统一管理，避免两个仓库来回切换
-
-**如需修改知识星球采集逻辑**，请在本目录内修改 Go 代码，重新编译即可：
-
-```bash
-cd vendor/zsxq-collector
-go build -o zsxq-collector .
-```
-
-## 配置
+项目启动时会自动读取根目录 `.env` 文件。常用配置如下：
 
 | 环境变量 | 说明 |
 |---------|------|
-| `ZSXQ_TOKEN` | 知识星球 access token（用于 Go 采集程序） |
-| `OPENAI_API_KEY` | OpenAI API Key（用于 LLM 解读） |
-| `ANTHROPIC_API_KEY` | Anthropic API Key（可替代 OpenAI） |
-| `FEISHU_WEBHOOK_URL` | 飞书机器人 Webhook（用于推送） |
+| `ASTOCK_DATA_DIR` | 数据目录，默认 `data/` |
+| `ASTOCK_DUCKDB_PATH` | DuckDB 文件路径，默认 `data/astock.duckdb` |
+| `LEGACY_ZSXQ_DB_PATH` | 旧知识星球 SQLite 路径，默认 `data/quantaly` |
+| `ZSXQ_LOGIN_URL` | 知识星球登录页，默认 `https://wx.zsxq.com/` |
+| `ZSXQ_TOKEN` | 知识星球 access token |
+| `ZHIPU_API_KEY` | 智谱 API Key |
+| `FEISHU_WEBHOOK_URL` | 飞书机器人 Webhook |
+
+### 3. 启动后端
+
+```bash
+uvicorn app.main:app --reload
+```
+
+默认地址：`http://127.0.0.1:8000`
+
+### 4. 启动前端
+
+```bash
+cd frontend
+npm run dev
+```
+
+### 5. 离线同步数据
+
+```bash
+python scripts/sync_all.py --days 7 --top-n 50
+python scripts/sync_all.py --days 14 --top-n 100 --no-llm
+```
+
+### 6. 保留的旧版 CLI
+
+```bash
+python main.py --llm
+python main.py -n 20 -d 14 --llm --push
+python main.py --no-llm
+```
+
+## API 概览
+
+`app/main.py` 当前提供以下主要接口：
+
+- `GET /api/health`：健康检查
+- `GET /api/dashboard`：仪表盘汇总数据
+- `GET /api/zsxq/status`：知识星球 token 状态
+- `POST /api/zsxq/token`：保存知识星球 token
+- `POST /api/zsxq/login/qrcode`：生成登录二维码
+- `GET /api/zsxq/groups`：获取分组配置
+- `POST /api/zsxq/groups/refresh`：从知识星球刷新分组
+- `POST /api/sync/market`：同步行情
+- `POST /api/sync/zsxq`：同步知识星球话题
+- `POST /api/sync/analysis`：生成分析结果
+- `POST /api/sync/all`：全量同步
+- `GET /api/trade-dates`：获取交易日列表
+- `GET /api/sectors`：获取板块列表
+- `GET /api/stocks`：获取股票排行
+- `GET /api/stocks/{code}`：获取个股详情
+
+## 核心数据流
+
+### Web 主流程
+
+```
+AKShare 实时行情 ──→ market_bars / stock_profiles
+知识星球 API ─────→ research_items / zsxq_groups
+        │                │
+        └─ 失败回退 ──→ 旧 SQLite 导入
+
+research_items + stock_profiles
+          └──────────────→ 板块分类 ──→ stock_sector_map
+
+market_bars + research_items + stock_sector_map + 新闻 + LLM
+          └──────────────────────────→ stock_analysis
+
+前端页面 ──→ Dashboard / Stocks / Stock Detail API
+```
+
+### 旧版 CLI 流程
+
+```
+AKShare 行情 + 知识星球 SQLite + 板块分类 + LLM 解读
+                    └──────────────→ Markdown / 终端 / 飞书
+```
+
+## 前端功能
+
+`frontend/src/main.js` 当前已实现：
+
+- 仪表盘统计展示
+- 一键执行 `/api/sync/all`
+- 板块筛选
+- 交易日选择
+- 股票列表按涨幅展示
+- 单击展开个股详情
+- 双击折叠全部详情
+- token 缺失时展示知识星球登录引导
+- 拉取二维码并手动提交 `zsxq_access_token`
+
+## 核心数据表
+
+当前 DuckDB 中的核心表包括：
+
+- `sync_settings`：系统配置与 token 状态
+- `zsxq_groups`：知识星球分组、权重、启用状态
+- `stock_profiles`：股票基础资料
+- `sectors`：板块目录
+- `stock_sector_map`：股票与板块映射
+- `market_bars`：行情快照 / K 线基础数据
+- `research_items`：知识星球投研资讯
+- `news_items`：个股新闻
+- `stock_analysis`：异动分析结果
+- `auth_sessions`：扫码登录会话
+
+## 数据源
+
+| 数据源 | 当前用途 | 接入方式 |
+|--------|----------|----------|
+| AKShare | A股行情、股票资料、新闻 | Python 库 |
+| 知识星球 API | 星球列表、话题同步 | `requests` + Cookie Token |
+| 旧 SQLite | 知识星球回补导入 | `storage/database.py` / `sqlite3` |
+| 智谱AI | 个股异动解读 | `interpreters/llm_interpreter.py` |
+
+## vendor 目录说明
+
+`vendor/zsxq-collector/` 是归档的 Go 版知识星球采集器，当前用途主要有两类：
+
+- 作为旧 SQLite 数据来源的 schema 参考
+- 保留原始采集逻辑，便于后续对照或迁移
+
+`storage/database.py` 当前默认读取项目内 `data/quantaly.db`，但仍保留对旧 schema 的兼容解析逻辑。
 
 ## 技术栈
 
-- **数据采集（归档）**: Go 1.23 + SQLite (WAL mode)
-- **行情数据**: [AKShare](https://github.com/akfamily/akshare)
-- **LLM**: OpenAI / Anthropic API
-- **推送**: 飞书自定义机器人 Webhook
+- Python 3.11+
+- FastAPI + SQLAlchemy
+- DuckDB + duckdb-engine
+- AKShare + pandas
+- requests + qrcode
+- Vite 原生前端
+- 兼容保留 Rich / Markdown / 飞书推送链路
+
+## 现状与待改进
+
+- `app/` 与旧 `main.py` 流水线并存，后续可考虑收敛为统一入口。
+- 目前知识星球登录仍是“扫码打开官网 + 手动粘贴 token”，尚未实现自动回填。
+- 旧 SQLite 默认路径与历史注释有差异，后续建议统一配置说明。
+- 项目仍缺少系统化单元测试和接口测试。

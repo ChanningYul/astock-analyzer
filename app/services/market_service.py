@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+from datetime import date, datetime
+
+import akshare as ak
+import pandas as pd
+from sqlalchemy import desc, select
+from sqlalchemy.orm import Session
+
+from app.models import MarketBar, NewsItem, ResearchItem, Sector, StockAnalysis, StockProfile, StockSector
+from app.services.common import make_id, parse_datetime, split_codes
+from fetchers.akshare_fetcher import get_stock_list
+
+
+class MarketService:
+    def __init__(self, session: Session):
+        self.session = session
+
+    @staticmethod
+    def _normalize_code(raw_code: str) -> str:
+        text = str(raw_code).strip().lower()
+        for prefix in ('sh', 'sz', 'bj'):
+            if text.startswith(prefix):
+                text = text[len(prefix):]
+        return text.zfill(6)
+
+    @staticmethod
+    def _to_float(value):
+        try:
+            if value is None or value == '':
+                return None
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    def sync_stock_master(self, force_refresh: bool = False) -> dict:
+        df = get_stock_list(force_refresh=force_refresh)
+        count = 0
+        for _, row in df.iterrows():
+            code = self._normalize_code(row['code'])
+            profile = self.session.get(StockProfile, code)
+            if profile is None:
+                profile = StockProfile(code=code)
+                self.session.add(profile)
+            profile.name = str(row.get('name', ''))
+            count += 1
+        self.session.commit()
+        return {'count': count}
+
+    def sync_market_snapshot(self, limit: int = 200) -> dict:
+        raw = ak.stock_zh_a_spot()
+        if raw is None or raw.empty:
+            return {'count': 0, 'trade_date': str(date.today())}
+        raw = raw.copy()
+        raw['pct_change'] = pd.to_numeric(raw.get('涨跌幅'), errors='coerce')
+        raw['latest_price'] = pd.to_numeric(raw.get('最新价'), errors='coerce')
+        raw['open_price'] = pd.to_numeric(raw.get('今开'), errors='coerce')
+        raw['high_price'] = pd.to_numeric(raw.get('最高'), errors='coerce')
+        raw['low_price'] = pd.to_numeric(raw.get('最低'), errors='coerce')
+        raw['volume'] = pd.to_numeric(raw.get('成交量'), errors='coerce')
+        raw['amount'] = pd.to_numeric(raw.get('成交额'), errors='coerce')
+        raw['code'] = raw['代码'].apply(self._normalize_code)
+        raw['name'] = raw['名称'].astype(str)
+        if '所属行业' in raw.columns:
+            raw['industry'] = raw['所属行业'].fillna('').astype(str)
+        else:
+            raw['industry'] = ''
+
+        trade_date = date.today()
+        rows = raw.dropna(subset=['pct_change', 'code']).sort_values('pct_change', ascending=False).head(limit)
+        count = 0
+        for rank_no, (_, row) in enumerate(rows.iterrows(), start=1):
+            code = row['code']
+            profile = self.session.get(StockProfile, code)
+            if profile is None:
+                profile = StockProfile(code=code)
+                self.session.add(profile)
+            profile.name = row['name']
+            if row.get('industry'):
+                profile.industry = row['industry']
+
+            bar_id = f'bar_{code}_{trade_date.isoformat()}_1d'
+            bar = self.session.get(MarketBar, bar_id)
+            if bar is None:
+                bar = MarketBar(bar_id=bar_id, stock_code=code, trade_date=trade_date, interval='1d')
+                self.session.add(bar)
+            bar.stock_name = row['name']
+            bar.open_price = self._to_float(row.get('open_price'))
+            bar.close_price = self._to_float(row.get('latest_price'))
+            bar.high_price = self._to_float(row.get('high_price'))
+            bar.low_price = self._to_float(row.get('low_price'))
+            bar.volume = self._to_float(row.get('volume'))
+            bar.amount = self._to_float(row.get('amount'))
+            bar.pct_change = self._to_float(row.get('pct_change'))
+            bar.rank_no = rank_no
+            count += 1
+
+        self.session.commit()
+        return {'count': count, 'trade_date': trade_date.isoformat()}
+
+    def enrich_stock_profile(self, code: str) -> dict:
+        code = self._normalize_code(code)
+        profile = self.session.get(StockProfile, code)
+        if profile is None:
+            profile = StockProfile(code=code)
+            self.session.add(profile)
+
+        try:
+            info = ak.stock_individual_info_em(symbol=code)
+        except Exception:
+            self.session.commit()
+            return {'code': code, 'name': profile.name, 'industry': profile.industry}
+
+        if info is not None and not info.empty and len(info.columns) >= 2:
+            mapping = dict(zip(info.iloc[:, 0].astype(str), info.iloc[:, 1].astype(str)))
+            profile.name = mapping.get('股票简称', profile.name)
+            profile.industry = mapping.get('行业', profile.industry)
+            profile.intro = mapping.get('主营业务', profile.intro)
+        self.session.commit()
+        return {'code': code, 'name': profile.name, 'industry': profile.industry}
+
+    def list_trade_dates(self, limit: int = 20) -> list[str]:
+        stmt = select(MarketBar.trade_date).distinct().order_by(desc(MarketBar.trade_date)).limit(limit)
+        return [row[0].isoformat() for row in self.session.execute(stmt).all()]
+
+    def get_latest_trade_date(self) -> date | None:
+        stmt = select(MarketBar.trade_date).distinct().order_by(desc(MarketBar.trade_date)).limit(1)
+        row = self.session.execute(stmt).first()
+        return row[0] if row else None
+
+    def _primary_sector_map(self) -> dict[str, str]:
+        stmt = (
+            select(StockSector.stock_code, Sector.name)
+            .join(Sector, Sector.sector_id == StockSector.sector_id)
+            .where(StockSector.is_primary.is_(True))
+        )
+        return {code: name for code, name in self.session.execute(stmt).all()}
+
+    def list_ranked_stocks(self, trade_date: str | None = None, sector: str | None = None, limit: int = 100) -> list[dict]:
+        target_date = parse_datetime(trade_date).date() if trade_date else self.get_latest_trade_date()
+        if target_date is None:
+            return []
+
+        bars = self.session.execute(
+            select(MarketBar).where(MarketBar.trade_date == target_date).order_by(desc(MarketBar.pct_change)).limit(limit)
+        ).scalars().all()
+        profiles = {item.code: item for item in self.session.execute(select(StockProfile)).scalars().all()}
+        analyses = {
+            item.stock_code: item
+            for item in self.session.execute(select(StockAnalysis).where(StockAnalysis.trade_date == target_date)).scalars().all()
+        }
+        primary_sector = self._primary_sector_map()
+
+        if sector:
+            allowed = {code for code, name in primary_sector.items() if name == sector}
+            bars = [bar for bar in bars if bar.stock_code in allowed]
+
+        items = []
+        for bar in bars:
+            profile = profiles.get(bar.stock_code)
+            analysis = analyses.get(bar.stock_code)
+            items.append({
+                'code': bar.stock_code,
+                'name': bar.stock_name or (profile.name if profile else ''),
+                'industry': profile.industry if profile else '',
+                'concept': primary_sector.get(bar.stock_code, ''),
+                'pct_change': bar.pct_change,
+                'price': bar.close_price,
+                'trade_date': target_date.isoformat(),
+                'summary': analysis.summary if analysis else '',
+                'llm_ready': bool(analysis and analysis.llm_analysis),
+            })
+        return items
+
+    def get_stock_detail(self, code: str, trade_date: str | None = None) -> dict:
+        code = self._normalize_code(code)
+        target_date = parse_datetime(trade_date).date() if trade_date else self.get_latest_trade_date()
+        if target_date is None:
+            target_date = date.today()
+
+        bar = self.session.execute(
+            select(MarketBar).where(MarketBar.stock_code == code, MarketBar.trade_date == target_date)
+        ).scalar_one_or_none()
+        profile = self.session.get(StockProfile, code)
+        if profile and not profile.industry:
+            self.enrich_stock_profile(code)
+            profile = self.session.get(StockProfile, code)
+
+        analysis = self.session.execute(
+            select(StockAnalysis).where(StockAnalysis.stock_code == code, StockAnalysis.trade_date == target_date)
+        ).scalar_one_or_none()
+        sector_rows = self.session.execute(
+            select(StockSector, Sector)
+            .join(Sector, Sector.sector_id == StockSector.sector_id)
+            .where(StockSector.stock_code == code)
+            .order_by(desc(StockSector.is_primary), desc(StockSector.confidence))
+        ).all()
+        sectors = [
+            {
+                'name': sector.name,
+                'type': sector.sector_type,
+                'primary': mapping.is_primary,
+                'source': mapping.source,
+                'rationale': mapping.rationale,
+            }
+            for mapping, sector in sector_rows
+        ]
+
+        research = self.session.execute(
+            select(ResearchItem)
+            .where(ResearchItem.stock_codes.contains(code))
+            .order_by(desc(ResearchItem.published_at))
+            .limit(10)
+        ).scalars().all()
+        news = self.session.execute(
+            select(NewsItem).where(NewsItem.stock_code == code).order_by(desc(NewsItem.published_at)).limit(10)
+        ).scalars().all()
+
+        return {
+            'code': code,
+            'name': profile.name if profile else (bar.stock_name if bar else ''),
+            'industry': profile.industry if profile else '',
+            'intro': profile.intro if profile else '',
+            'bar': {
+                'trade_date': target_date.isoformat(),
+                'price': bar.close_price if bar else None,
+                'pct_change': bar.pct_change if bar else None,
+                'open_price': bar.open_price if bar else None,
+                'high_price': bar.high_price if bar else None,
+                'low_price': bar.low_price if bar else None,
+                'volume': bar.volume if bar else None,
+                'amount': bar.amount if bar else None,
+            },
+            'analysis': {
+                'summary': analysis.summary if analysis else '',
+                'llm_analysis': analysis.llm_analysis if analysis else '',
+                'catalyst': analysis.catalyst if analysis else '',
+                'risk_hint': analysis.risk_hint if analysis else '',
+                'source_refs': split_codes(analysis.source_refs) if analysis and analysis.source_refs else [],
+            },
+            'sectors': sectors,
+            'research_items': [
+                {
+                    'item_id': item.item_id,
+                    'group_name': item.group_name,
+                    'published_at': item.published_at.isoformat() if item.published_at else None,
+                    'title': item.title,
+                    'content': item.content,
+                }
+                for item in research
+            ],
+            'news_items': [
+                {
+                    'title': item.title,
+                    'content': item.content,
+                    'source': item.source,
+                    'published_at': item.published_at.isoformat() if item.published_at else None,
+                    'url': item.url,
+                }
+                for item in news
+            ],
+        }

@@ -2,3 +2,10 @@ akshare>=1.10.0
 pandas>=2.0.0
 rich
 requests
+fastapi>=0.115.0
+uvicorn>=0.30.0
+sqlalchemy>=2.0.30
+duckdb>=1.1.0
+duckdb-engine>=0.13.0
+pydantic>=2.7.0
+qrcode>=7.4.2
