@@ -45,14 +45,15 @@ class ZsxqService:
 
     def create_login_session(self) -> dict:
         session_id = make_id('login')
-        qr_content = settings.zsxq_login_url
-        image = qrcode.make(qr_content, image_factory=qrcode.image.svg.SvgImage, box_size=8)
+        # 二维码指向引导页，用户扫码后看到步骤说明和 token 提交表单
+        guide_path = f'/api/zsxq/login/guide/{session_id}'
+        image = qrcode.make(guide_path, image_factory=qrcode.image.svg.SvgImage, box_size=8)
         buffer = io.BytesIO()
         image.save(buffer)
         session = AuthSession(
             session_id=session_id,
             session_type='zsxq_qr',
-            qr_content=qr_content,
+            qr_content=guide_path,
             login_url=settings.zsxq_login_url,
             status='pending',
             expires_at=utc_now() + timedelta(minutes=10),
@@ -62,13 +63,14 @@ class ZsxqService:
         return {
             'session_id': session_id,
             'login_url': settings.zsxq_login_url,
+            'guide_path': guide_path,
             'qr_svg': buffer.getvalue().decode('utf-8'),
             'status': 'pending',
             'expires_at': session.expires_at.isoformat() if session.expires_at else None,
             'instructions': [
-                '扫码打开知识星球官网登录页。',
-                '登录后从浏览器请求头或 Cookie 中提取 zsxq_access_token。',
-                '将 token 粘贴回本系统以启用自动同步。',
+                '用手机扫描二维码，打开 Token 获取引导页。',
+                '在引导页中打开知识星球网页版并登录。',
+                '登录后获取 Cookie 中的 zsxq_access_token 并粘贴提交。',
             ],
         }
 

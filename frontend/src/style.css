@@ -250,4 +250,59 @@ textarea {
   .qr-box {
     width: 100%;
   }
+
+  .login-qr-col {
+    align-items: center;
+  }
+}
+
+.login-qr-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+}
+
+.qr-hint {
+  color: #64748b;
+  font-size: 13px;
+  text-align: center;
+  line-height: 1.5;
+}
+
+.guide-link {
+  display: inline-block;
+  color: #2563eb;
+  font-size: 13px;
+  text-decoration: none;
+  padding: 6px 0;
+}
+
+.guide-link:hover {
+  text-decoration: underline;
+}
+
+.login-hint {
+  color: #64748b;
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 0 0 4px;
+}
+
+.login-hint a {
+  color: #2563eb;
+}
+
+.login-hint code {
+  background: #f1f5f9;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 12px;
+  color: #c7254e;
+}
+
+.login-alt {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #e2e8f0;
 }

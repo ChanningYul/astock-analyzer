@@ -77,8 +77,37 @@ async function loadDetail(code) {
 async function ensureQrCode() {
   if (!state.qrcode) {
     state.qrcode = await request('/api/zsxq/login/qrcode', { method: 'POST' });
+    state.qrPollTimer = null;
   }
   return state.qrcode;
+}
+
+function startQrPolling() {
+  if (state.qrPollTimer) return;
+  if (!state.qrcode?.session_id) return;
+  const sid = state.qrcode.session_id;
+  state.qrPollTimer = setInterval(async () => {
+    try {
+      const res = await request(`/api/zsxq/login/status/${sid}`);
+      if (res.status === 'completed') {
+        clearInterval(state.qrPollTimer);
+        state.qrPollTimer = null;
+        state.qrcode = null;
+        await loadDashboard();
+        await loadStocks();
+        render();
+      }
+    } catch {
+      // ignore poll errors
+    }
+  }, 3000);
+}
+
+function stopQrPolling() {
+  if (state.qrPollTimer) {
+    clearInterval(state.qrPollTimer);
+    state.qrPollTimer = null;
+  }
 }
 
 async function saveToken(event) {
@@ -172,19 +201,32 @@ function renderStocks() {
 
 function renderLoginBanner() {
   if (!state.dashboard?.auth?.login_required) return '';
-  const qrBox = state.qrcode ? `<div class="qr-box">${state.qrcode.qr_svg}</div>` : '<button class="secondary-btn" id="load-qr">获取登录二维码</button>';
+  const qr = state.qrcode;
+  const qrBox = qr
+    ? `<div class="qr-box">${qr.qr_svg}</div>
+       <div class="qr-hint">用手机扫描二维码<br>打开 Token 获取引导页</div>`
+    : '<button class="secondary-btn" id="load-qr">获取登录二维码</button>';
+  const guideUrl = qr ? `${apiBase}${qr.guide_path}` : '';
   return `
     <section class="panel warning-panel">
       <div>
         <h2>知识星球登录</h2>
-        <p>当前未配置可用 token，系统无法自动抓取星球资讯。可扫码打开官方登录页，再把提取到的 token 保存到系统。</p>
+        <p>当前未配置可用 token，系统无法自动抓取星球资讯。请按以下方式获取并保存 token。</p>
       </div>
       <div class="login-grid">
-        <div>${qrBox}</div>
+        <div class="login-qr-col">
+          ${qrBox}
+          ${guideUrl ? `<a class="guide-link" href="${guideUrl}" target="_blank" rel="noreferrer">在电脑端打开引导页 →</a>` : ''}
+        </div>
         <form id="token-form" class="token-form">
-          <label>zsxq_access_token</label>
-          <textarea name="token" rows="5" placeholder="粘贴 zsxq_access_token"></textarea>
+          <label>方式一：直接粘贴 token</label>
+          <p class="login-hint">在电脑浏览器打开 <a href="https://wx.zsxq.com/" target="_blank" rel="noreferrer">wx.zsxq.com</a> 登录后，按 F12 → Application → Cookies → 复制 <code>zsxq_access_token</code> 的值。</p>
+          <textarea name="token" rows="3" placeholder="粘贴 zsxq_access_token"></textarea>
           <button type="submit">保存 token</button>
+          <div class="login-alt">
+            <label>方式二：手机扫码</label>
+            <p class="login-hint">扫码后按引导页步骤操作，完成后本页面会自动刷新。</p>
+          </div>
         </form>
       </div>
     </section>
@@ -282,8 +324,13 @@ function render() {
   document.querySelector('#token-form')?.addEventListener('submit', saveToken);
   document.querySelector('#load-qr')?.addEventListener('click', async () => {
     await ensureQrCode();
+    startQrPolling();
     render();
   });
+  // 如果已有二维码，确保轮询在运行
+  if (state.qrcode?.session_id) {
+    startQrPolling();
+  }
 }
 
 async function bootstrap() {
