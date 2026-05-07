@@ -37,11 +37,14 @@ class Settings:
     data_dir: Path = Path(os.environ.get('ASTOCK_DATA_DIR', PROJECT_ROOT / 'data'))
     duckdb_path: Path = Path(os.environ.get('ASTOCK_DUCKDB_PATH', PROJECT_ROOT / 'data' / 'astock.duckdb'))
     legacy_zsxq_db_path: Path = Path(
-        os.environ.get('LEGACY_ZSXQ_DB_PATH', PROJECT_ROOT / 'data' / 'quantaly')
+        os.environ.get('LEGACY_ZSXQ_DB_PATH', PROJECT_ROOT / 'data' / 'quantaly.db')
     )
     frontend_dir: Path = PROJECT_ROOT / 'frontend'
     zsxq_login_url: str = os.environ.get('ZSXQ_LOGIN_URL', 'https://wx.zsxq.com/')
     zsxq_token: str = os.environ.get('ZSXQ_TOKEN', '')
+    llm_api_key: str = os.environ.get('LLM_API_KEY', os.environ.get('ZHIPU_API_KEY', ''))
+    llm_api_url: str = os.environ.get('LLM_API_URL', 'https://open.bigmodel.cn/api/paas/v4/chat/completions')
+    llm_model_name: str = os.environ.get('LLM_MODEL_NAME', 'glm-5.1')
     zhipu_api_key: str = os.environ.get('ZHIPU_API_KEY', '')
 
     @property

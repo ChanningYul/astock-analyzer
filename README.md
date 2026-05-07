@@ -84,10 +84,13 @@ cd frontend && npm install
 |---------|------|
 | `ASTOCK_DATA_DIR` | 数据目录，默认 `data/` |
 | `ASTOCK_DUCKDB_PATH` | DuckDB 文件路径，默认 `data/astock.duckdb` |
-| `LEGACY_ZSXQ_DB_PATH` | 旧知识星球 SQLite 路径，默认 `data/quantaly` |
+| `LEGACY_ZSXQ_DB_PATH` | 旧知识星球 SQLite 路径，默认 `data/quantaly.db` |
 | `ZSXQ_LOGIN_URL` | 知识星球登录页，默认 `https://wx.zsxq.com/` |
 | `ZSXQ_TOKEN` | 知识星球 access token |
-| `ZHIPU_API_KEY` | 智谱 API Key |
+| `LLM_API_KEY` | LLM API Key；未设置时回退读取 `ZHIPU_API_KEY` |
+| `LLM_API_URL` | LLM OpenAI 兼容接口地址，默认智谱 `chat/completions` 地址 |
+| `LLM_MODEL_NAME` | LLM 模型名，默认 `glm-5.1` |
+| `ZHIPU_API_KEY` | 兼容旧配置的智谱 API Key |
 | `FEISHU_WEBHOOK_URL` | 飞书机器人 Webhook |
 
 ### 3. 启动后端

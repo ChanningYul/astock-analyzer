@@ -3,21 +3,21 @@
 对涨幅榜中与话题交叉的股票，收集相关帖子内容，
 通过 LLM 从信息面、资金面、技术面多维度生成异动解读。
 """
-import os
 import json
 import logging
+import time
 from typing import Optional
 
 import pandas as pd
 import requests
 
+from app.config import settings
+
 logger = logging.getLogger(__name__)
 
-# 智谱 AI API 配置（OpenAI 兼容协议）
-API_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
-MODEL_NAME = "glm-5.1"
+# OpenAI 兼容协议
 MAX_TOKENS = 1024
-TIMEOUT_SECONDS = 30
+TIMEOUT_SECONDS = 120
 
 SYSTEM_PROMPT = """\
 你是一位专业的A股市场分析师，擅长从多个维度解读个股异动。你的分析原则：
@@ -103,7 +103,7 @@ def _build_user_prompt(
 
 
 def _call_llm(system_prompt: str, user_prompt: str) -> Optional[str]:
-    """调用智谱 GLM API（OpenAI 兼容协议）
+    """调用 LLM API（OpenAI 兼容协议）
 
     Args:
         system_prompt: 系统提示词（角色设定）
@@ -112,7 +112,7 @@ def _call_llm(system_prompt: str, user_prompt: str) -> Optional[str]:
     Returns:
         LLM 返回的文本，失败时返回 None
     """
-    api_key = os.environ.get("ZHIPU_API_KEY", "")
+    api_key = settings.llm_api_key
     if not api_key:
         return None
 
@@ -120,9 +120,11 @@ def _call_llm(system_prompt: str, user_prompt: str) -> Optional[str]:
         "Content-Type": "application/json",
         "Authorization": f"Bearer {api_key}",
     }
+    session = requests.Session()
+    session.trust_env = False
 
     payload = {
-        "model": MODEL_NAME,
+        "model": settings.llm_model_name,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -132,8 +134,16 @@ def _call_llm(system_prompt: str, user_prompt: str) -> Optional[str]:
     }
 
     try:
-        resp = requests.post(
-            API_URL,
+        started_at = time.time()
+        logger.info(
+            '发起 LLM 请求: model=%s url=%s prompt_chars=%s timeout=%ss',
+            settings.llm_model_name,
+            settings.llm_api_url,
+            len(system_prompt) + len(user_prompt),
+            TIMEOUT_SECONDS,
+        )
+        resp = session.post(
+            settings.llm_api_url,
             headers=headers,
             json=payload,
             timeout=TIMEOUT_SECONDS,
@@ -148,13 +158,14 @@ def _call_llm(system_prompt: str, user_prompt: str) -> Optional[str]:
             message = choices[0].get("message", {})
             content = message.get("content", "")
             if content:
+                logger.info('LLM 请求完成: model=%s elapsed=%.2fs content_chars=%s', settings.llm_model_name, time.time() - started_at, len(content))
                 return content.strip()
 
         logger.warning("LLM 返回格式异常: %s", str(data)[:200])
         return None
 
     except requests.exceptions.Timeout:
-        logger.warning("LLM API 请求超时 (%ss)", TIMEOUT_SECONDS)
+        logger.warning("LLM API 请求超时 (%ss): model=%s", TIMEOUT_SECONDS, settings.llm_model_name)
         return None
     except requests.exceptions.HTTPError as e:
         logger.warning("LLM API 返回错误: %s %s", e.response.status_code, e.response.text[:200])
@@ -256,7 +267,7 @@ def stock_interpret(
                 price = None
 
     # ── 2. 检查 API Key ──
-    api_key = os.environ.get("ZHIPU_API_KEY", "")
+    api_key = settings.llm_api_key
     if not api_key:
         return _format_output(stock_code, stock_name, related_posts, pct_change, None)
 
@@ -281,8 +292,6 @@ def stock_interpret(
 
 # ── 模块自测 ──
 if __name__ == "__main__":
-    import sys
-
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",

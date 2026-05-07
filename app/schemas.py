@@ -31,6 +31,8 @@ class LoginSessionResponse(BaseModel):
     session_id: str
     login_url: str
     qr_svg: str
+    qr_data_url: str
+    guide_url: str
     status: str
     expires_at: str | None = None
 

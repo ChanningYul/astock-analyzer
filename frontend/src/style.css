@@ -92,6 +92,57 @@ textarea {
   cursor: pointer;
 }
 
+.hero-panel button:disabled,
+.secondary-btn:disabled,
+.token-form button:disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.sync-status {
+  margin-top: 12px;
+  font-size: 14px;
+  color: #475569;
+}
+
+.sync-status.running {
+  color: #1d4ed8;
+}
+
+.sync-status.success {
+  color: #16a34a;
+}
+
+.sync-status.error {
+  color: #dc2626;
+}
+
+.sync-meta {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: #64748b;
+}
+
+.sync-progress {
+  margin-top: 8px;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.sync-progress-bar {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #2563eb 0%, #38bdf8 100%);
+  transition: width 0.2s ease;
+}
+
 .secondary-btn {
   background: #0f172a;
 }
@@ -129,9 +180,11 @@ textarea {
   border-radius: 16px;
 }
 
-.qr-box svg {
+.qr-box svg,
+.qr-box img {
   width: 100%;
   height: auto;
+  display: block;
 }
 
 .stock-card + .stock-card {

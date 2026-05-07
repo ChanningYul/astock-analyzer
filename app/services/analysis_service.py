@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timedelta
+import logging
 
 import pandas as pd
 from sqlalchemy import delete, desc, select
@@ -12,6 +13,9 @@ from app.services.common import join_codes, make_id, split_codes, utc_now
 from fetchers.news_fetcher import get_stock_news
 from interpreters.llm_interpreter import stock_interpret
 from sectors.classifier import SECTOR_EMOJI, classify_topics
+
+
+logger = logging.getLogger(__name__)
 
 
 SECTOR_TYPES = {
@@ -28,6 +32,7 @@ class AnalysisService:
         self.session = session
 
     def ensure_sector_catalog(self) -> None:
+        created = 0
         for name in SECTOR_EMOJI:
             sector = self.session.get(Sector, name)
             if sector is None:
@@ -39,15 +44,20 @@ class AnalysisService:
                     source='seed',
                 )
                 self.session.add(sector)
+                created += 1
         self.session.commit()
+        logger.info('板块目录检查完成: created=%s total_seed=%s', created, len(SECTOR_EMOJI))
 
     def rebuild_sector_mappings(self, days: int = 14) -> dict:
+        logger.info('开始重建板块映射: days=%s', days)
         self.ensure_sector_catalog()
         profiles = self.session.execute(select(StockProfile)).scalars().all()
         if not profiles:
+            logger.info('重建板块映射结束: 无股票基础信息')
             return {'count': 0}
         stock_df = pd.DataFrame([{'code': item.code, 'name': item.name} for item in profiles if item.name])
         if stock_df.empty:
+            logger.info('重建板块映射结束: 可用股票名称为空')
             return {'count': 0}
 
         cutoff = utc_now() - timedelta(days=days)
@@ -55,9 +65,11 @@ class AnalysisService:
             select(ResearchItem).where(ResearchItem.published_at >= cutoff).order_by(desc(ResearchItem.published_at))
         ).scalars().all()
         if not items:
+            logger.info('重建板块映射结束: 最近 %s 天无投研数据', days)
             return {'count': 0}
         weights = {item.group_id: item.weight for item in self.session.execute(select(ZsxqGroup)).scalars().all()}
         topics = [{'text': item.content, 'weight': weights.get(item.group_id, 1)} for item in items if item.content]
+        logger.info('板块映射输入统计: profiles=%s topics=%s weighted_groups=%s', len(stock_df), len(topics), len(weights))
         results = classify_topics(topics, stock_df)
 
         self.session.execute(delete(StockSector).where(StockSector.source == 'topic_classifier'))
@@ -92,6 +104,7 @@ class AnalysisService:
             best = top_by_stock.get(mapping.stock_code)
             mapping.is_primary = bool(best and best[0] == mapping.sector_id)
         self.session.commit()
+        logger.info('重建板块映射完成: inserts=%s sectors=%s', inserts, len(results))
         return {'count': inserts, 'sectors': len(results)}
 
     def _research_map(self, days: int = 7) -> dict[str, list[dict]]:
@@ -173,16 +186,19 @@ class AnalysisService:
         return summary, catalyst, risk
 
     def run_analysis(self, days: int = 7, top_n: int = 50, use_llm: bool = True) -> dict:
+        logger.info('开始执行异动分析: days=%s top_n=%s use_llm=%s', days, top_n, use_llm)
         trade_date_row = self.session.execute(
             select(MarketBar.trade_date).distinct().order_by(desc(MarketBar.trade_date)).limit(1)
         ).first()
         if not trade_date_row:
+            logger.info('异动分析结束: 无交易日数据')
             return {'count': 0, 'trade_date': None}
         trade_date = trade_date_row[0]
         bars = self.session.execute(
             select(MarketBar).where(MarketBar.trade_date == trade_date).order_by(desc(MarketBar.pct_change)).limit(top_n)
         ).scalars().all()
         if not bars:
+            logger.info('异动分析结束: trade_date=%s 无行情数据', trade_date.isoformat())
             return {'count': 0, 'trade_date': trade_date.isoformat()}
 
         gainers_df = pd.DataFrame(
@@ -190,11 +206,22 @@ class AnalysisService:
         )
         research_map = self._research_map(days=days)
         primary_sector, peers_map = self._sector_context()
+        logger.info('异动分析输入统计: trade_date=%s bars=%s research_codes=%s sector_codes=%s', trade_date.isoformat(), len(bars), len(research_map), len(primary_sector))
         count = 0
         for index, bar in enumerate(bars, start=1):
             posts = research_map.get(bar.stock_code, [])
             sector_name = primary_sector.get(bar.stock_code, '')
             llm_text = ''
+            logger.info(
+                '分析股票进度: %s/%s code=%s name=%s posts=%s sector=%s use_llm=%s',
+                index,
+                len(bars),
+                bar.stock_code,
+                bar.stock_name,
+                len(posts),
+                sector_name,
+                use_llm,
+            )
             if use_llm:
                 try:
                     llm_text = stock_interpret(
@@ -205,7 +232,9 @@ class AnalysisService:
                         sector_name=sector_name,
                         sector_peers=peers_map.get(bar.stock_code, []),
                     )
+                    logger.info('LLM 解读完成: code=%s has_result=%s', bar.stock_code, bool(llm_text))
                 except Exception:
+                    logger.exception('LLM 解读失败: code=%s', bar.stock_code)
                     llm_text = ''
             summary, catalyst, risk = self._fallback_summary(
                 bar.stock_code,
@@ -231,4 +260,5 @@ class AnalysisService:
                 self._sync_news(bar.stock_code)
             count += 1
         self.session.commit()
+        logger.info('异动分析完成: trade_date=%s count=%s', trade_date.isoformat(), count)
         return {'count': count, 'trade_date': trade_date.isoformat()}

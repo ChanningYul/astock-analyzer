@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+import logging
 
 import akshare as ak
 import pandas as pd
@@ -10,6 +11,9 @@ from sqlalchemy.orm import Session
 from app.models import MarketBar, NewsItem, ResearchItem, Sector, StockAnalysis, StockProfile, StockSector
 from app.services.common import make_id, parse_datetime, split_codes
 from fetchers.akshare_fetcher import get_stock_list
+
+
+logger = logging.getLogger(__name__)
 
 
 class MarketService:
@@ -34,6 +38,7 @@ class MarketService:
             return None
 
     def sync_stock_master(self, force_refresh: bool = False) -> dict:
+        logger.info('开始同步股票基础信息: force_refresh=%s', force_refresh)
         df = get_stock_list(force_refresh=force_refresh)
         count = 0
         for _, row in df.iterrows():
@@ -45,11 +50,14 @@ class MarketService:
             profile.name = str(row.get('name', ''))
             count += 1
         self.session.commit()
+        logger.info('股票基础信息同步完成: count=%s', count)
         return {'count': count}
 
     def sync_market_snapshot(self, limit: int = 200) -> dict:
+        logger.info('开始同步行情快照: limit=%s', limit)
         raw = ak.stock_zh_a_spot()
         if raw is None or raw.empty:
+            logger.warning('行情快照为空，跳过写入')
             return {'count': 0, 'trade_date': str(date.today())}
         raw = raw.copy()
         raw['pct_change'] = pd.to_numeric(raw.get('涨跌幅'), errors='coerce')
@@ -96,6 +104,7 @@ class MarketService:
             count += 1
 
         self.session.commit()
+        logger.info('行情快照同步完成: raw_count=%s saved_count=%s trade_date=%s', len(raw), count, trade_date.isoformat())
         return {'count': count, 'trade_date': trade_date.isoformat()}
 
     def enrich_stock_profile(self, code: str) -> dict:

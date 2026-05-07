@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, Float, Integer, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, Date, DateTime, Float, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -19,7 +19,7 @@ class SyncSetting(Base):
 class ZsxqGroup(Base):
     __tablename__ = 'zsxq_groups'
 
-    group_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    group_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     name: Mapped[str] = mapped_column(String(200), default='')
     group_type: Mapped[str] = mapped_column(String(50), default='')
     weight: Mapped[int] = mapped_column(Integer, default=1)
@@ -94,7 +94,7 @@ class ResearchItem(Base):
     item_id: Mapped[str] = mapped_column(String(80), primary_key=True)
     source: Mapped[str] = mapped_column(String(30), index=True)
     source_item_id: Mapped[str] = mapped_column(String(60), unique=True)
-    group_id: Mapped[int | None] = mapped_column(nullable=True)
+    group_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     group_name: Mapped[str] = mapped_column(String(200), default='')
     title: Mapped[str] = mapped_column(String(255), default='')
     content: Mapped[str] = mapped_column(Text, default='')
