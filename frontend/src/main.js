@@ -21,6 +21,8 @@ const state = {
   syncError: '',
   syncMessage: '',
   syncSocket: null,
+  syncPanelOpen: false,
+  sectorPanelExpanded: false,
 };
 
 const app = document.querySelector('#app');
@@ -30,6 +32,17 @@ function fmtPct(value) {
   const number = Number(value);
   if (Number.isNaN(number)) return '--';
   return `${number > 0 ? '+' : ''}${number.toFixed(2)}%`;
+}
+
+function formatTradeDate(dateStr) {
+  if (!dateStr) return '--';
+  const [year, month, day] = String(dateStr).split('-');
+  if (!year || !month || !day) return dateStr;
+  return `${year}年${month}月${day}日`;
+}
+
+function getTradeDateIndex() {
+  return state.tradeDates.findIndex((item) => item === state.selectedTradeDate);
 }
 
 function formatSyncStage(stage) {
@@ -160,12 +173,19 @@ async function restoreSyncTask() {
 async function loadDashboard() {
   state.dashboard = await request('/api/dashboard');
   state.tradeDates = state.dashboard.trade_dates || [];
-  if (!state.selectedTradeDate && state.tradeDates.length > 0) {
+  if (state.tradeDates.length > 0 && !state.tradeDates.includes(state.selectedTradeDate)) {
+    state.selectedTradeDate = state.tradeDates[0];
+    window.localStorage.setItem('selectedTradeDate', state.selectedTradeDate);
+  } else if (!state.selectedTradeDate && state.tradeDates.length > 0) {
     state.selectedTradeDate = state.tradeDates[0];
     window.localStorage.setItem('selectedTradeDate', state.selectedTradeDate);
   }
   const sectorResponse = await request('/api/sectors');
   state.sectors = sectorResponse.items || [];
+  if (state.selectedSector && !state.sectors.some((item) => item.name === state.selectedSector)) {
+    state.selectedSector = '';
+    window.localStorage.setItem('selectedSector', '');
+  }
 }
 
 async function loadStocks() {
@@ -241,53 +261,90 @@ function renderDetail(detail) {
   const sectors = (detail.sectors || []).map((item) => `
     <span class="tag ${item.primary ? 'tag-primary' : ''}">${item.name}</span>
   `).join('');
-  const research = (detail.research_items || []).map((item) => `
-    <div class="card-subitem">
+  const research = (detail.research_items || []).slice(0, 3).map((item) => `
+    <div class="detail-feed-item">
       <div class="subitem-meta">${item.group_name || '知识星球'} ${item.published_at || ''}</div>
-      <div class="subitem-title">${item.title || ''}</div>
-      <div class="subitem-body">${item.content || ''}</div>
+      <div class="subitem-title">${item.title || '未命名资讯'}</div>
     </div>
   `).join('') || '<div class="empty-inline">暂无投研资讯</div>';
-  const news = (detail.news_items || []).map((item) => `
-    <a class="card-subitem link-card" href="${item.url || '#'}" target="_blank" rel="noreferrer">
+  const news = (detail.news_items || []).slice(0, 3).map((item) => `
+    <a class="detail-feed-item link-card" href="${item.url || '#'}" target="_blank" rel="noreferrer">
       <div class="subitem-meta">${item.source || ''} ${item.published_at || ''}</div>
-      <div class="subitem-title">${item.title || ''}</div>
-      <div class="subitem-body">${item.content || ''}</div>
+      <div class="subitem-title">${item.title || '未命名新闻'}</div>
     </a>
   `).join('') || '<div class="empty-inline">暂无新闻</div>';
+  const analysisText = detail.analysis?.llm_analysis || detail.analysis?.summary || '暂无解读';
+  const catalystText = [detail.analysis?.catalyst, detail.analysis?.risk_hint].filter(Boolean).join(' | ') || '暂无催化与风险提示';
 
   return `
-    <div class="detail-panel">
-      <div class="detail-grid">
-        <div>
-          <div class="detail-label">行业</div>
-          <div>${detail.industry || '未识别'}</div>
+    <div class="detail-panel compact-detail">
+      <div class="detail-hero">
+        <div class="detail-hero-main">
+          <div class="detail-label">异动解读</div>
+          <div class="detail-analysis-text">${analysisText}</div>
         </div>
-        <div>
-          <div class="detail-label">板块</div>
+        <div class="detail-hero-side">
+          <div class="detail-label">板块标签</div>
           <div class="tag-row">${sectors || '<span class="empty-inline">暂无</span>'}</div>
         </div>
       </div>
-      <div class="detail-block">
+      <div class="detail-grid compact-detail-grid">
+        <div class="detail-block subtle-block">
+          <div class="detail-label">行业 / 简介</div>
+          <div>${detail.industry || '未识别行业'}</div>
+          <div class="detail-subtle-text">${detail.intro || '暂无公司简介'}</div>
+        </div>
+        <div class="detail-block subtle-block">
+          <div class="detail-label">催化与风险</div>
+          <div>${catalystText}</div>
+        </div>
+      </div>
+      <div class="detail-grid compact-detail-grid">
+        <div class="detail-block">
+          <div class="detail-label">近期投研资讯</div>
+          ${research}
+        </div>
+        <div class="detail-block">
+          <div class="detail-label">相关新闻</div>
+          ${news}
+        </div>
+      </div>
+      <div class="detail-block summary-block">
         <div class="detail-label">异动摘要</div>
         <div>${detail.analysis?.summary || '暂无分析'}</div>
       </div>
-      <div class="detail-block">
-        <div class="detail-label">LLM 解读</div>
-        <pre>${detail.analysis?.llm_analysis || '暂无解读'}</pre>
-      </div>
-      <div class="detail-block">
-        <div class="detail-label">催化与风险</div>
-        <div>${detail.analysis?.catalyst || '暂无催化'}<br />${detail.analysis?.risk_hint || ''}</div>
-      </div>
-      <div class="detail-block">
-        <div class="detail-label">近期投研资讯</div>
-        ${research}
-      </div>
-      <div class="detail-block">
-        <div class="detail-label">相关新闻</div>
-        ${news}
-      </div>
+    </div>
+  `;
+}
+
+function renderSectorTabs() {
+  const allItems = [{ name: '', label: '全部' }].concat(
+    state.sectors.map((item) => ({ name: item.name, label: item.name }))
+  );
+  const visibleItems = state.sectorPanelExpanded ? allItems : allItems.slice(0, 8);
+  return visibleItems.map((item) => `
+    <button
+      class="filter-chip ${state.selectedSector === item.name ? 'active' : ''}"
+      data-sector-chip="${item.name}"
+      type="button"
+    >${item.label}</button>
+  `).join('');
+}
+
+function renderDateNavigator() {
+  const index = getTradeDateIndex();
+  const hasDates = state.tradeDates.length > 0;
+  const canGoOlder = hasDates && index >= 0 && index < state.tradeDates.length - 1;
+  const canGoNewer = hasDates && index > 0;
+  const latestTradeDate = state.tradeDates[0] || '';
+  const displayDate = state.selectedTradeDate || latestTradeDate || '';
+
+  return `
+    <div class="date-switcher">
+      <button id="date-prev" class="nav-btn" type="button" ${canGoOlder ? '' : 'disabled'}>‹</button>
+      <div class="date-pill">${formatTradeDate(displayDate)}</div>
+      <button id="date-next" class="nav-btn" type="button" ${canGoNewer ? '' : 'disabled'}>›</button>
+      <button id="date-today" class="today-btn" type="button" ${displayDate === latestTradeDate ? 'disabled' : ''}>今天</button>
     </div>
   `;
 }
@@ -297,19 +354,50 @@ function renderStocks() {
     const expanded = state.expandedCode === item.code;
     const detail = expanded ? state.detailCache.get(item.code) : null;
     return `
-      <div class="stock-card" data-code="${item.code}">
-        <button class="stock-row ${expanded ? 'expanded' : ''}" data-code="${item.code}">
-          <span class="stock-main">
+      <div class="stock-card line-card" data-code="${item.code}">
+        <button class="stock-row compact-row ${expanded ? 'expanded' : ''}" data-code="${item.code}" type="button">
+          <span class="stock-line-main">
             <span class="stock-name">${item.name}</span>
             <span class="stock-code">${item.code}</span>
+            <span class="stock-line-tag">${item.industry || '未识别行业'}</span>
+            <span class="stock-line-tag">${item.concept || '未识别概念'}</span>
           </span>
-          <span class="stock-sector">${item.industry || '未识别行业'} / ${item.concept || '未识别概念'}</span>
-          <span class="stock-pct ${Number(item.pct_change) >= 0 ? 'up' : 'down'}">${fmtPct(item.pct_change)}</span>
+          <span class="stock-line-right">
+            <span class="stock-pct ${Number(item.pct_change) >= 0 ? 'up' : 'down'}">${fmtPct(item.pct_change)}</span>
+          </span>
         </button>
-        ${expanded ? `<div class="stock-detail">${detail ? renderDetail(detail) : '<div class="loading">加载中...</div>'}</div>` : ''}
+        ${expanded ? `<div class="stock-detail inline-detail">${detail ? renderDetail(detail) : '<div class="loading">正在加载异动解读...</div>'}</div>` : ''}
       </div>
     `;
   }).join('');
+}
+
+function renderSyncPanel(syncBusy, syncButtonText, syncStatusText, syncStatusClass, syncStageText, syncProgress) {
+  if (!state.syncPanelOpen) return '';
+  return `
+    <div class="sync-popover-mask" id="sync-mask">
+      <div class="sync-popover panel" role="dialog" aria-modal="true">
+        <div class="sync-popover-head">
+          <div class="section-title">同步</div>
+          <button class="icon-btn" id="sync-close" type="button" aria-label="关闭">×</button>
+        </div>
+        <div class="stats-row compact-stats-row">
+          <span class="stat">行情 ${state.dashboard?.stats?.market_bars || 0}</span>
+          <span class="stat">资讯 ${state.dashboard?.stats?.research_items || 0}</span>
+          <span class="stat">分析 ${state.dashboard?.stats?.analysis_items || 0}</span>
+        </div>
+        ${syncStatusText ? `<div class="${syncStatusClass}">${syncStatusText}</div>` : ''}
+        <div class="sync-meta compact-sync-meta">
+          <span>${syncStageText}</span>
+          <span>${syncProgress}%</span>
+        </div>
+        <div class="sync-progress compact-sync-progress">
+          <span class="sync-progress-bar" style="width:${syncProgress}%"></span>
+        </div>
+        <button id="sync-all" ${syncBusy ? 'disabled' : ''}>${syncButtonText}</button>
+      </div>
+    </div>
+  `;
 }
 
 function renderLoginBanner() {
@@ -347,17 +435,13 @@ function renderLoginBanner() {
 }
 
 function render() {
-  const tradeDateOptions = state.tradeDates.map((item) => `<option value="${item}" ${item === state.selectedTradeDate ? 'selected' : ''}>${item}</option>`).join('');
-  const sectorOptions = ['<option value="">全部板块</option>'].concat(
-    state.sectors.map((item) => `<option value="${item.name}" ${item.name === state.selectedSector ? 'selected' : ''}>${item.name}</option>`)
-  ).join('');
   const syncBusy = state.syncStatus === 'pending' || state.syncStatus === 'running';
   const syncButtonText = syncBusy ? '同步中...' : '立即同步';
   const syncStatusText = state.syncError || state.syncMessage;
   const syncProgress = Math.max(0, Math.min(100, Number(state.syncProgress) || 0));
   const syncStageText = state.syncStage && state.syncStage !== 'idle'
     ? `阶段：${formatSyncStage(state.syncStage)}`
-    : '';
+    : '等待操作';
   const syncStatusClass = state.syncError
     ? 'sync-status error'
     : syncBusy
@@ -367,50 +451,57 @@ function render() {
         : 'sync-status';
 
   app.innerHTML = `
-    <main class="layout">
-      <section class="panel hero-panel">
-        <div>
-          <h1>A股市场信息分析系统</h1>
-          <p>聚合行情、知识星球、板块分类和 LLM 异动解读。</p>
-          <div class="stats-row">
-            <span class="stat">行情 ${state.dashboard?.stats?.market_bars || 0}</span>
-            <span class="stat">资讯 ${state.dashboard?.stats?.research_items || 0}</span>
-            <span class="stat">分析 ${state.dashboard?.stats?.analysis_items || 0}</span>
+    <main class="layout sketch-layout">
+      <section class="panel hero-panel sketch-hero">
+        <div class="hero-copy">
+          <div class="hero-title-row">
+            <span class="hero-badge">${state.dashboard?.latest_trade_date ? `最新交易日 ${formatTradeDate(state.dashboard.latest_trade_date)}` : '等待同步'}</span>
           </div>
-          ${syncStatusText ? `<div class="${syncStatusClass}">${syncStatusText}</div>` : ''}
-          ${(syncBusy || state.syncStatus === 'completed') ? `
-            <div class="sync-meta">
-              <span>${syncStageText}</span>
-              <span>${syncProgress}%</span>
-            </div>
-            <div class="sync-progress">
-              <span class="sync-progress-bar" style="width:${syncProgress}%"></span>
-            </div>
-          ` : ''}
+          <p>围绕板块和交易日快速查看强势股票，并在行内展开异动解读。</p>
         </div>
-        <button id="sync-all" ${syncBusy ? 'disabled' : ''}>${syncButtonText}</button>
+        <div class="hero-actions">
+          <button class="icon-btn sync-entry-btn" id="sync-entry" type="button" aria-label="打开同步面板">⟳ 更新数据</button>
+        </div>
       </section>
       ${renderLoginBanner()}
-      <section class="panel toolbar-panel">
-        <div class="toolbar-row">
-          <label>
-            <span>板块筛选</span>
-            <select id="sector-select">${sectorOptions}</select>
-          </label>
-          <label>
-            <span>交易日</span>
-            <select id="date-select">${tradeDateOptions}</select>
-          </label>
+      <section class="panel filter-panel">
+        <div class="filter-panel-head">
+          <div class="filter-chip-row ${state.sectorPanelExpanded ? 'expanded-chip-row' : 'single-line-chip-row'}">${renderSectorTabs()}</div>
+          <button class="icon-btn sector-toggle-btn" id="toggle-sector-panel" type="button" aria-label="${state.sectorPanelExpanded ? '收起板块' : '展开板块'}">${state.sectorPanelExpanded ? '∧' : '∨'}</button>
         </div>
+        ${state.sectorPanelExpanded ? '<div class="panel-foot"><button class="text-btn" id="collapse-sector-panel" type="button">收起</button></div>' : ''}
       </section>
-      <section class="panel list-panel">
-        <div class="section-title">股票列表</div>
-        <div class="stocks-wrap">
+      <section class="panel date-panel">
+        ${renderDateNavigator()}
+      </section>
+      <section class="panel list-panel sketch-list-panel">
+        <div class="list-panel-head">
+          <div class="section-title">股票列表</div>
+          <div class="list-hint">单击整行展开异动解读，再次点击收起；双击任意行折叠全部。</div>
+        </div>
+        <div class="stocks-wrap compact-stocks-wrap">
           ${renderStocks() || '<div class="empty-inline">暂无数据，请先执行同步。</div>'}
         </div>
       </section>
+      ${renderSyncPanel(syncBusy, syncButtonText, syncStatusText, syncStatusClass, syncStageText, syncProgress)}
     </main>
   `;
+
+  document.querySelector('#sync-entry')?.addEventListener('click', () => {
+    state.syncPanelOpen = true;
+    render();
+  });
+
+  document.querySelector('#sync-close')?.addEventListener('click', () => {
+    state.syncPanelOpen = false;
+    render();
+  });
+
+  document.querySelector('#sync-mask')?.addEventListener('click', (event) => {
+    if (event.target.id !== 'sync-mask') return;
+    state.syncPanelOpen = false;
+    render();
+  });
 
   document.querySelector('#sync-all')?.addEventListener('click', async () => {
     const button = document.querySelector('#sync-all');
@@ -434,17 +525,55 @@ function render() {
     }
   });
 
-  document.querySelector('#sector-select')?.addEventListener('change', async (event) => {
-    state.selectedSector = event.target.value;
-    window.localStorage.setItem('selectedSector', state.selectedSector);
+  document.querySelector('#toggle-sector-panel')?.addEventListener('click', () => {
+    state.sectorPanelExpanded = !state.sectorPanelExpanded;
+    render();
+  });
+
+  document.querySelector('#collapse-sector-panel')?.addEventListener('click', () => {
+    state.sectorPanelExpanded = false;
+    render();
+  });
+
+  document.querySelectorAll('[data-sector-chip]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      state.selectedSector = button.dataset.sectorChip || '';
+      window.localStorage.setItem('selectedSector', state.selectedSector);
+      state.expandedCode = '';
+      await loadStocks();
+      render();
+    });
+  });
+
+  document.querySelector('#date-prev')?.addEventListener('click', async () => {
+    const index = getTradeDateIndex();
+    if (index < 0 || index >= state.tradeDates.length - 1) return;
+    state.selectedTradeDate = state.tradeDates[index + 1];
+    window.localStorage.setItem('selectedTradeDate', state.selectedTradeDate);
+    state.detailCache.clear();
+    state.expandedCode = '';
     await loadStocks();
     render();
   });
 
-  document.querySelector('#date-select')?.addEventListener('change', async (event) => {
-    state.selectedTradeDate = event.target.value;
+  document.querySelector('#date-next')?.addEventListener('click', async () => {
+    const index = getTradeDateIndex();
+    if (index <= 0) return;
+    state.selectedTradeDate = state.tradeDates[index - 1];
     window.localStorage.setItem('selectedTradeDate', state.selectedTradeDate);
     state.detailCache.clear();
+    state.expandedCode = '';
+    await loadStocks();
+    render();
+  });
+
+  document.querySelector('#date-today')?.addEventListener('click', async () => {
+    const latestTradeDate = state.tradeDates[0];
+    if (!latestTradeDate || latestTradeDate === state.selectedTradeDate) return;
+    state.selectedTradeDate = latestTradeDate;
+    window.localStorage.setItem('selectedTradeDate', state.selectedTradeDate);
+    state.detailCache.clear();
+    state.expandedCode = '';
     await loadStocks();
     render();
   });
@@ -471,7 +600,6 @@ function render() {
     startQrPolling();
     render();
   });
-  // 如果已有二维码，确保轮询在运行
   if (state.qrcode?.session_id) {
     startQrPolling();
   }
