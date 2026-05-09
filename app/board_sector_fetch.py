@@ -1,4 +1,4 @@
-"""板块列表与成分股：优先东方财富（AkShare），失败时回退新浪接口。"""
+"""板块列表与成分股：优先新浪接口（AkShare），失败时回退东方财富。"""
 from __future__ import annotations
 
 import logging
@@ -103,5 +103,5 @@ def resolve_board_pair(
     raise RuntimeError(f'no board list provider succeeded: sector_type={sector_type}')
 
 
-INDUSTRY_PROVIDER_CHAIN = (eastmoney_industry_pair, sina_industry_pair)
-CONCEPT_PROVIDER_CHAIN = (eastmoney_concept_pair, sina_concept_pair)
+INDUSTRY_PROVIDER_CHAIN = (sina_industry_pair, eastmoney_industry_pair)
+CONCEPT_PROVIDER_CHAIN = (sina_concept_pair, eastmoney_concept_pair)
