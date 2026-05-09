@@ -34,6 +34,7 @@ load_env_file(PROJECT_ROOT / '.env')
 @dataclass(slots=True)
 class Settings:
     project_root: Path = PROJECT_ROOT
+    log_dir: Path = Path(os.environ.get('ASTOCK_LOG_DIR', PROJECT_ROOT / 'log'))
     data_dir: Path = Path(os.environ.get('ASTOCK_DATA_DIR', PROJECT_ROOT / 'data'))
     duckdb_path: Path = Path(os.environ.get('ASTOCK_DUCKDB_PATH', PROJECT_ROOT / 'data' / 'astock.duckdb'))
     legacy_zsxq_db_path: Path = Path(
@@ -46,6 +47,8 @@ class Settings:
     llm_api_url: str = os.environ.get('LLM_API_URL', 'https://open.bigmodel.cn/api/paas/v4/chat/completions')
     llm_model_name: str = os.environ.get('LLM_MODEL_NAME', 'glm-5.1')
     zhipu_api_key: str = os.environ.get('ZHIPU_API_KEY', '')
+    # AkShare 板块成分股增量同步：超过该间隔才重新拉取成分（小时）。<=0 表示每次都拉全量成分。
+    akshare_sector_ttl_hours: float = float(os.environ.get('ASTOCK_AKSHARE_SECTOR_TTL_HOURS', '24'))
 
     @property
     def database_url(self) -> str:
@@ -53,5 +56,6 @@ class Settings:
 
 
 settings = Settings()
+settings.log_dir.mkdir(parents=True, exist_ok=True)
 settings.data_dir.mkdir(parents=True, exist_ok=True)
 settings.duckdb_path.parent.mkdir(parents=True, exist_ok=True)

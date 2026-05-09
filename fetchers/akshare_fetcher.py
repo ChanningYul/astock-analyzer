@@ -7,6 +7,10 @@ from pathlib import Path
 from functools import lru_cache
 from datetime import datetime
 
+from app.akshare_request_patch import apply_akshare_request_patch
+
+apply_akshare_request_patch()
+
 import akshare as ak
 import pandas as pd
 

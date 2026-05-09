@@ -9,6 +9,10 @@ import logging
 from datetime import datetime, timedelta
 from typing import Optional
 
+from app.akshare_request_patch import apply_akshare_request_patch
+
+apply_akshare_request_patch()
+
 import akshare as ak
 import pandas as pd
 

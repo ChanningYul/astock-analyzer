@@ -10,8 +10,10 @@ const state = {
   stocks: [],
   selectedSector: window.localStorage.getItem('selectedSector') || '',
   selectedTradeDate: window.localStorage.getItem('selectedTradeDate') || '',
-  expandedCode: '',
+  expandedCode: window.localStorage.getItem('expandedCode') || '',
   detailCache: new Map(),
+  analysisTasks: new Map(),
+  analysisSockets: new Map(),
   qrcode: null,
   qrPollTimer: null,
   syncTaskId: '',
@@ -53,12 +55,51 @@ function formatSyncStage(stage) {
     market: '同步行情快照',
     zsxq: '同步知识星球数据',
     mapping: '重建板块映射',
-    analysis: '执行异动分析',
+    loading_context: '准备分析上下文',
+    syncing_news: '同步相关新闻',
+    llm: '调用 LLM 分析',
+    persisting: '保存分析结果',
     finalizing: '整理结果',
     completed: '已完成',
     failed: '失败',
   };
   return labels[stage] || stage || '';
+}
+
+function getDetailKey(code) {
+  return `${code}:${state.selectedTradeDate || ''}`;
+}
+
+function setExpandedCode(code) {
+  state.expandedCode = code || '';
+  window.localStorage.setItem('expandedCode', state.expandedCode);
+}
+
+function getAnalysisTask(code) {
+  return state.analysisTasks.get(getDetailKey(code)) || null;
+}
+
+function applyAnalysisTaskSnapshot(code, task) {
+  if (!task) return;
+  state.analysisTasks.set(getDetailKey(code), {
+    task_id: task.task_id || '',
+    status: task.status || 'pending',
+    stage: task.stage || 'queued',
+    progress: Number.isFinite(task.progress) ? task.progress : 0,
+    message: task.message || '',
+    error: task.error || '',
+  });
+}
+
+function getAnalysisStatusMeta(item) {
+  const task = getAnalysisTask(item.code);
+  if (task && (task.status === 'pending' || task.status === 'running')) {
+    return { label: '分析中', className: 'stock-analysis-badge running' };
+  }
+  if (item.llm_ready) {
+    return { label: '已完成', className: 'stock-analysis-badge ready' };
+  }
+  return null;
 }
 
 async function request(path, options = {}) {
@@ -123,7 +164,7 @@ function connectSyncSocket(taskId) {
     if (payload.status === 'completed') {
       state.syncProgress = 100;
       state.syncMessage = '同步完成，正在刷新页面数据...';
-      state.detailCache.clear();
+      clearDetailState();
       await loadDashboard();
       await loadStocks();
       closeSyncSocket();
@@ -197,14 +238,150 @@ async function loadStocks() {
   state.stocks = response.items || [];
 }
 
-async function loadDetail(code) {
-  if (!state.detailCache.has(code)) {
+function clearDetailState() {
+  state.detailCache.clear();
+  setExpandedCode('');
+  state.analysisTasks.clear();
+  state.analysisSockets.forEach((socket) => {
+    socket.onclose = null;
+    socket.close();
+  });
+  state.analysisSockets.clear();
+}
+
+async function loadCurrentAnalysisTask(code) {
+  const params = new URLSearchParams();
+  if (state.selectedTradeDate) params.set('trade_date', state.selectedTradeDate);
+  const response = await request(`/api/stocks/${code}/analysis/current?${params.toString()}`);
+  if (response.task) {
+    applyAnalysisTaskSnapshot(code, response.task);
+  } else {
+    state.analysisTasks.delete(getDetailKey(code));
+  }
+  return response.task || null;
+}
+
+async function loadDetail(code, force = false) {
+  if (force || !state.detailCache.has(code)) {
     const params = new URLSearchParams();
     if (state.selectedTradeDate) params.set('trade_date', state.selectedTradeDate);
     const detail = await request(`/api/stocks/${code}?${params.toString()}`);
     state.detailCache.set(code, detail);
+    state.stocks = state.stocks.map((item) => item.code === code
+      ? { ...item, llm_ready: Boolean(detail.analysis?.ready), summary: detail.analysis?.summary || item.summary }
+      : item);
   }
   return state.detailCache.get(code);
+}
+
+function closeAnalysisSocket(code) {
+  const key = getDetailKey(code);
+  const socket = state.analysisSockets.get(key);
+  if (!socket) return;
+  socket.onclose = null;
+  socket.close();
+  state.analysisSockets.delete(key);
+}
+
+function connectAnalysisSocket(code, taskId) {
+  if (!taskId) return;
+  const key = getDetailKey(code);
+  closeAnalysisSocket(code);
+  const socket = new WebSocket(`${wsBase}/ws/analysis/${taskId}`);
+  state.analysisSockets.set(key, socket);
+
+  socket.onmessage = async (event) => {
+    const payload = JSON.parse(event.data);
+    applyAnalysisTaskSnapshot(code, payload);
+    render();
+
+    if (payload.status === 'completed') {
+      closeAnalysisSocket(code);
+      await loadDetail(code, true);
+      render();
+      return;
+    }
+
+    if (payload.status === 'failed') {
+      closeAnalysisSocket(code);
+      render();
+    }
+  };
+
+  socket.onerror = () => {
+    applyAnalysisTaskSnapshot(code, {
+      task_id: taskId,
+      status: 'failed',
+      stage: 'failed',
+      progress: 0,
+      error: '分析任务 WebSocket 连接失败，无法接收实时进度。',
+      message: '',
+    });
+    render();
+  };
+
+  socket.onclose = () => {
+    if (state.analysisSockets.get(key) === socket) {
+      state.analysisSockets.delete(key);
+    }
+    const task = getAnalysisTask(code);
+    if (task && (task.status === 'pending' || task.status === 'running')) {
+      applyAnalysisTaskSnapshot(code, {
+        ...task,
+        status: 'failed',
+        stage: 'failed',
+        error: '分析任务连接已断开，请重新展开该股票。',
+        message: '',
+      });
+      render();
+    }
+  };
+}
+
+async function ensureStockAnalysis(code, detail) {
+  if (!detail || detail.analysis?.ready) {
+    state.analysisTasks.delete(getDetailKey(code));
+    closeAnalysisSocket(code);
+    return;
+  }
+
+  const existingTask = getAnalysisTask(code);
+  if (existingTask && (existingTask.status === 'pending' || existingTask.status === 'running')) {
+    if (existingTask.task_id) {
+      connectAnalysisSocket(code, existingTask.task_id);
+    }
+    return;
+  }
+
+  const params = new URLSearchParams();
+  if (state.selectedTradeDate) params.set('trade_date', state.selectedTradeDate);
+  const response = await request(`/api/stocks/${code}/analysis?${params.toString()}`, {
+    method: 'POST',
+    body: JSON.stringify({ days: 7, use_llm: true }),
+  });
+  applyAnalysisTaskSnapshot(code, response);
+  if (response.task_id) {
+    connectAnalysisSocket(code, response.task_id);
+    return;
+  }
+  await loadDetail(code, true);
+}
+
+async function restoreExpandedStock() {
+  if (!state.expandedCode) return;
+  const exists = state.stocks.some((item) => item.code === state.expandedCode);
+  if (!exists) {
+    setExpandedCode('');
+    return;
+  }
+  const code = state.expandedCode;
+  const detail = await loadDetail(code);
+  const task = await loadCurrentAnalysisTask(code);
+  if (task?.task_id) {
+    connectAnalysisSocket(code, task.task_id);
+    return;
+  }
+  await ensureStockAnalysis(code, detail);
 }
 
 async function ensureQrCode() {
@@ -257,7 +434,7 @@ async function saveToken(event) {
   render();
 }
 
-function renderDetail(detail) {
+function renderDetail(detail, analysisTask) {
   const sectors = (detail.sectors || []).map((item) => `
     <span class="tag ${item.primary ? 'tag-primary' : ''}">${item.name}</span>
   `).join('');
@@ -273,14 +450,35 @@ function renderDetail(detail) {
       <div class="subitem-title">${item.title || '未命名新闻'}</div>
     </a>
   `).join('') || '<div class="empty-inline">暂无新闻</div>';
-  const analysisText = detail.analysis?.llm_analysis || detail.analysis?.summary || '暂无解读';
-  const catalystText = [detail.analysis?.catalyst, detail.analysis?.risk_hint].filter(Boolean).join(' | ') || '暂无催化与风险提示';
+  const analysisReady = Boolean(detail.analysis?.ready);
+  const progress = Math.max(0, Math.min(100, Number(analysisTask?.progress) || 0));
+  const analysisText = analysisReady
+    ? (detail.analysis?.llm_analysis || detail.analysis?.summary || '暂无解读')
+    : analysisTask?.status === 'failed'
+      ? (analysisTask.error || analysisTask.message || '异动分析失败')
+      : (analysisTask?.message || '正在准备异动分析...');
+  const catalystText = analysisReady
+    ? ([detail.analysis?.catalyst, detail.analysis?.risk_hint].filter(Boolean).join(' | ') || '暂无催化与风险提示')
+    : '异动分析完成后生成催化与风险提示';
+  const taskNotice = !analysisReady ? `
+    <div class="detail-task ${analysisTask?.status === 'failed' ? 'error' : 'running'}">
+      <div class="sync-meta compact-sync-meta">
+        <span>阶段：${formatSyncStage(analysisTask?.stage || 'starting')}</span>
+        <span>${progress}%</span>
+      </div>
+      <div class="sync-progress compact-sync-progress">
+        <span class="sync-progress-bar" style="width:${progress}%"></span>
+      </div>
+      <div class="detail-task-note">${analysisTask?.error || analysisTask?.message || '展开后已触发异步分析任务。'}</div>
+    </div>
+  ` : '';
 
   return `
     <div class="detail-panel compact-detail">
       <div class="detail-hero">
         <div class="detail-hero-main">
           <div class="detail-label">异动解读</div>
+          ${taskNotice}
           <div class="detail-analysis-text">${analysisText}</div>
         </div>
         <div class="detail-hero-side">
@@ -311,7 +509,7 @@ function renderDetail(detail) {
       </div>
       <div class="detail-block summary-block">
         <div class="detail-label">异动摘要</div>
-        <div>${detail.analysis?.summary || '暂无分析'}</div>
+        <div>${detail.analysis?.summary || (analysisReady ? '暂无分析' : '分析任务完成后生成摘要')}</div>
       </div>
     </div>
   `;
@@ -353,6 +551,8 @@ function renderStocks() {
   return state.stocks.map((item) => {
     const expanded = state.expandedCode === item.code;
     const detail = expanded ? state.detailCache.get(item.code) : null;
+    const analysisTask = expanded ? getAnalysisTask(item.code) : null;
+    const analysisStatus = getAnalysisStatusMeta(item);
     return `
       <div class="stock-card line-card" data-code="${item.code}">
         <button class="stock-row compact-row ${expanded ? 'expanded' : ''}" data-code="${item.code}" type="button">
@@ -363,10 +563,11 @@ function renderStocks() {
             <span class="stock-line-tag">${item.concept || '未识别概念'}</span>
           </span>
           <span class="stock-line-right">
+            ${analysisStatus ? `<span class="${analysisStatus.className}">${analysisStatus.label}</span>` : ''}
             <span class="stock-pct ${Number(item.pct_change) >= 0 ? 'up' : 'down'}">${fmtPct(item.pct_change)}</span>
           </span>
         </button>
-        ${expanded ? `<div class="stock-detail inline-detail">${detail ? renderDetail(detail) : '<div class="loading">正在加载异动解读...</div>'}</div>` : ''}
+        ${expanded ? `<div class="stock-detail inline-detail">${detail ? renderDetail(detail, analysisTask) : '<div class="loading">正在加载股票详情...</div>'}</div>` : ''}
       </div>
     `;
   }).join('');
@@ -539,7 +740,7 @@ function render() {
     button.addEventListener('click', async () => {
       state.selectedSector = button.dataset.sectorChip || '';
       window.localStorage.setItem('selectedSector', state.selectedSector);
-      state.expandedCode = '';
+      clearDetailState();
       await loadStocks();
       render();
     });
@@ -550,8 +751,7 @@ function render() {
     if (index < 0 || index >= state.tradeDates.length - 1) return;
     state.selectedTradeDate = state.tradeDates[index + 1];
     window.localStorage.setItem('selectedTradeDate', state.selectedTradeDate);
-    state.detailCache.clear();
-    state.expandedCode = '';
+    clearDetailState();
     await loadStocks();
     render();
   });
@@ -561,8 +761,7 @@ function render() {
     if (index <= 0) return;
     state.selectedTradeDate = state.tradeDates[index - 1];
     window.localStorage.setItem('selectedTradeDate', state.selectedTradeDate);
-    state.detailCache.clear();
-    state.expandedCode = '';
+    clearDetailState();
     await loadStocks();
     render();
   });
@@ -572,8 +771,7 @@ function render() {
     if (!latestTradeDate || latestTradeDate === state.selectedTradeDate) return;
     state.selectedTradeDate = latestTradeDate;
     window.localStorage.setItem('selectedTradeDate', state.selectedTradeDate);
-    state.detailCache.clear();
-    state.expandedCode = '';
+    clearDetailState();
     await loadStocks();
     render();
   });
@@ -581,15 +779,17 @@ function render() {
   document.querySelectorAll('.stock-row').forEach((button) => {
     button.addEventListener('click', async () => {
       const code = button.dataset.code;
-      state.expandedCode = state.expandedCode === code ? '' : code;
+      setExpandedCode(state.expandedCode === code ? '' : code);
       render();
       if (state.expandedCode) {
-        await loadDetail(code);
+        const detail = await loadDetail(code);
+        render();
+        await ensureStockAnalysis(code, detail);
         render();
       }
     });
     button.addEventListener('dblclick', () => {
-      state.expandedCode = '';
+      setExpandedCode('');
       render();
     });
   });
@@ -609,6 +809,7 @@ async function bootstrap() {
   try {
     await loadDashboard();
     await loadStocks();
+    await restoreExpandedStock();
     await restoreSyncTask();
   } catch (error) {
     console.error(error);

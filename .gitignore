@@ -41,6 +41,7 @@ output/
 output/
 data/
 logs/
+log/
 
 # quantaly DB (user-specific)
 .quantaly/

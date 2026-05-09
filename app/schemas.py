@@ -13,6 +13,10 @@ class SyncRequest(BaseModel):
     days: int = 7
     top_n: int = 50
     use_llm: bool = True
+    akshare_full_refresh: bool = Field(
+        default=False,
+        description='为 True 时忽略 AkShare 成分 TTL，对每个板块重新拉成分股（等价全量重建映射）',
+    )
 
 
 class GroupConfigItem(BaseModel):

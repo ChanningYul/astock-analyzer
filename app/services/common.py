@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import SyncSetting
@@ -40,7 +39,10 @@ def parse_datetime(raw: str | None) -> datetime | None:
     text = raw.replace('Z', '+00:00')
     for candidate in (text, text.replace('/', '-')):
         try:
-            return datetime.fromisoformat(candidate)
+            value = datetime.fromisoformat(candidate)
+            if value.tzinfo is not None:
+                return value.astimezone(timezone.utc).replace(tzinfo=None)
+            return value
         except ValueError:
             continue
     for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d'):

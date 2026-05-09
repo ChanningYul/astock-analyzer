@@ -50,6 +50,8 @@ class Sector(Base):
     description: Mapped[str] = mapped_column(Text, default='')
     source: Mapped[str] = mapped_column(String(50), default='seed')
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    #: 最近一次从 AkShare 拉取该板块成分股并完成写入的时间；用于增量同步
+    akshare_cons_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class StockSector(Base):

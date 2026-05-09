@@ -108,6 +108,11 @@ def _rebuild_research_items_with_bigint(conn) -> None:
     conn.execute(text('CREATE INDEX IF NOT EXISTS ix_research_items_published_at ON research_items(published_at)'))
 
 
+def _ensure_sectors_akshare_sync_column(conn) -> None:
+    if _get_column_type(conn, 'sectors', 'akshare_cons_synced_at') is None:
+        conn.execute(text('ALTER TABLE sectors ADD COLUMN akshare_cons_synced_at TIMESTAMP'))
+
+
 def _ensure_bigint_columns() -> None:
     with engine.begin() as conn:
         zsxq_group_id_type = _get_column_type(conn, 'zsxq_groups', 'group_id')
@@ -117,6 +122,8 @@ def _ensure_bigint_columns() -> None:
         research_group_id_type = _get_column_type(conn, 'research_items', 'group_id')
         if research_group_id_type and str(research_group_id_type).upper() in {'INTEGER', 'INT', 'INT4', 'INT32'}:
             _rebuild_research_items_with_bigint(conn)
+
+        _ensure_sectors_akshare_sync_column(conn)
 
 
 def init_db() -> None:

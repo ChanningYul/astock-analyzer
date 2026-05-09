@@ -6,7 +6,11 @@ import logging
 import time
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, Query, Request, WebSocket, WebSocketDisconnect
+from app.logging_config import configure_logging
+
+configure_logging()
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from sqlalchemy import func, select
@@ -15,15 +19,12 @@ from sqlalchemy.orm import Session
 from app.database import SessionLocal, get_db, init_db
 from app.models import AuthSession, MarketBar, ResearchItem, Sector, StockAnalysis, ZsxqGroup
 from app.schemas import GroupConfigRequest, SyncRequest, TokenUpdateRequest
+from app.services.common import parse_datetime
 from app.services.analysis_service import AnalysisService
 from app.services.market_service import MarketService
 from app.services.zsxq_service import ZsxqService
 
 
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s [%(name)s] %(levelname)s: %(message)s',
-)
 logger = logging.getLogger(__name__)
 
 
@@ -206,6 +207,214 @@ class SyncTaskManager:
         )
 
 
+class StockAnalysisTaskManager:
+    def __init__(self) -> None:
+        self.tasks: dict[str, dict] = {}
+        self.connections: dict[str, set[WebSocket]] = {}
+        self.lock = asyncio.Lock()
+        self.active_task_ids: dict[str, str] = {}
+
+    @staticmethod
+    def _task_key(stock_code: str, trade_date: str) -> str:
+        return f'{stock_code}:{trade_date}'
+
+    def is_active(self, task: dict | None) -> bool:
+        if task is None:
+            return False
+        return task.get('status') in {'pending', 'running'}
+
+    def get(self, task_id: str) -> dict | None:
+        return self.tasks.get(task_id)
+
+    def get_active_task(self, stock_code: str, trade_date: str) -> dict | None:
+        task_id = self.active_task_ids.get(self._task_key(stock_code, trade_date))
+        if not task_id:
+            return None
+        task = self.tasks.get(task_id)
+        if self.is_active(task):
+            return task
+        return None
+
+    def get_task_snapshot(self, stock_code: str, trade_date: str) -> dict | None:
+        task = self.get_active_task(stock_code, trade_date)
+        if task is None:
+            return None
+        return {
+            'task_id': task['task_id'],
+            'task_type': task.get('task_type', 'stock_analysis'),
+            'status': task['status'],
+            'stage': task['stage'],
+            'progress': task['progress'],
+            'message': task['message'],
+            'stock_code': task['stock_code'],
+            'trade_date': task['trade_date'],
+            'error': task['error'],
+        }
+
+    async def create(self, payload: dict) -> tuple[dict, bool]:
+        stock_code = payload['stock_code']
+        trade_date = payload['trade_date']
+        task_key = self._task_key(stock_code, trade_date)
+        async with self.lock:
+            active_task = self.get_active_task(stock_code, trade_date)
+            if active_task is not None:
+                logger.info(
+                    '复用进行中的个股异动分析任务: task_id=%s code=%s trade_date=%s status=%s',
+                    active_task['task_id'],
+                    stock_code,
+                    trade_date,
+                    active_task['status'],
+                )
+                return active_task, True
+
+            task_id = f'analysis_{uuid4().hex}'
+            task = {
+                'task_id': task_id,
+                'task_type': 'stock_analysis',
+                'status': 'pending',
+                'stage': 'queued',
+                'progress': 0,
+                'message': '个股异动分析任务已创建，等待执行。',
+                'stock_code': stock_code,
+                'trade_date': trade_date,
+                'payload': payload,
+                'result': None,
+                'error': None,
+            }
+            self.tasks[task_id] = task
+            self.active_task_ids[task_key] = task_id
+            logger.info('创建个股异动分析任务: task_id=%s payload=%s', task_id, payload)
+            asyncio.create_task(self.run(task_id, payload))
+            return task, False
+
+    async def connect(self, task_id: str, websocket: WebSocket) -> bool:
+        task = self.get(task_id)
+        if task is None:
+            return False
+        await websocket.accept()
+        self.connections.setdefault(task_id, set()).add(websocket)
+        logger.info('个股分析 WebSocket 已连接: task_id=%s connections=%s', task_id, len(self.connections.get(task_id, set())))
+        await websocket.send_json(task)
+        return True
+
+    async def disconnect(self, task_id: str, websocket: WebSocket) -> None:
+        sockets = self.connections.get(task_id)
+        if not sockets:
+            return
+        sockets.discard(websocket)
+        logger.info('个股分析 WebSocket 已断开: task_id=%s remaining=%s', task_id, len(sockets))
+        if not sockets:
+            self.connections.pop(task_id, None)
+
+    async def publish(self, task_id: str) -> None:
+        task = self.get(task_id)
+        if task is None:
+            return
+        sockets = list(self.connections.get(task_id, set()))
+        stale: list[WebSocket] = []
+        for websocket in sockets:
+            try:
+                await websocket.send_json(task)
+            except Exception:
+                stale.append(websocket)
+        for websocket in stale:
+            await self.disconnect(task_id, websocket)
+
+    async def clear_active_task(self, task_id: str) -> None:
+        async with self.lock:
+            task = self.get(task_id)
+            if task is None:
+                return
+            task_key = self._task_key(task['stock_code'], task['trade_date'])
+            if self.active_task_ids.get(task_key) == task_id:
+                self.active_task_ids.pop(task_key, None)
+
+    async def set_state(
+        self,
+        task_id: str,
+        *,
+        status: str,
+        stage: str | None = None,
+        progress: int | None = None,
+        message: str | None = None,
+        result: dict | None = None,
+        error: str | None = None,
+    ) -> None:
+        task = self.get(task_id)
+        if task is None:
+            return
+        task['status'] = status
+        if stage is not None:
+            task['stage'] = stage
+        if progress is not None:
+            task['progress'] = progress
+        if message is not None:
+            task['message'] = message
+        task['result'] = result
+        task['error'] = error
+        logger.info(
+            '个股异动分析任务状态更新: task_id=%s code=%s trade_date=%s status=%s stage=%s progress=%s message=%s error=%s',
+            task_id,
+            task.get('stock_code'),
+            task.get('trade_date'),
+            task['status'],
+            task.get('stage'),
+            task.get('progress'),
+            task.get('message'),
+            task.get('error'),
+        )
+        await self.publish(task_id)
+        if status in {'completed', 'failed'}:
+            await self.clear_active_task(task_id)
+
+    async def run(self, task_id: str, payload: dict) -> None:
+        loop = asyncio.get_running_loop()
+        started_at = time.time()
+
+        def report_progress(stage: str, progress: int, message: str) -> None:
+            asyncio.run_coroutine_threadsafe(
+                self.set_state(
+                    task_id,
+                    status='running',
+                    stage=stage,
+                    progress=progress,
+                    message=message,
+                ),
+                loop,
+            )
+
+        await self.set_state(
+            task_id,
+            status='running',
+            stage='starting',
+            progress=5,
+            message='开始执行个股异动分析任务...',
+            error=None,
+        )
+        try:
+            result = await asyncio.to_thread(execute_stock_analysis_task, payload, report_progress)
+        except Exception as exc:
+            logger.exception('个股异动分析任务执行失败: task_id=%s payload=%s', task_id, payload)
+            await self.set_state(
+                task_id,
+                status='failed',
+                stage='failed',
+                message='个股异动分析失败。',
+                error=str(exc),
+            )
+            return
+        logger.info('个股异动分析任务执行完成: task_id=%s elapsed=%.2fs', task_id, time.time() - started_at)
+        await self.set_state(
+            task_id,
+            status='completed',
+            stage='completed',
+            progress=100,
+            message='个股异动分析完成。',
+            result=result,
+            error=None,
+        )
+
+
 def execute_sync_all(payload: dict, report_progress) -> dict:
     db = SessionLocal()
     try:
@@ -231,18 +440,13 @@ def execute_sync_all(payload: dict, report_progress) -> dict:
 
         report_progress('mapping', 75, '正在重建板块映射...')
         logger.info('步骤开始: mapping')
-        mapping = analysis_service.rebuild_sector_mappings(days=max(int(payload.get('days', 7)), 7))
+        mapping = analysis_service.rebuild_sector_mappings(
+            days=max(int(payload.get('days', 7)), 7),
+            akshare_full_refresh=bool(payload.get('akshare_full_refresh', False)),
+        )
         logger.info('步骤完成: mapping result=%s', mapping)
 
-        report_progress('analysis', 90, '正在执行异动分析...')
-        logger.info('步骤开始: analysis')
-        analysis = analysis_service.run_analysis(
-            days=int(payload.get('days', 7)),
-            top_n=int(payload.get('top_n', 50)),
-            use_llm=bool(payload.get('use_llm', True)),
-        )
-        logger.info('步骤完成: analysis result=%s', analysis)
-        report_progress('finalizing', 98, '正在整理同步结果...')
+        report_progress('finalizing', 95, '正在整理同步结果...')
         logger.info('步骤开始: finalizing')
         return {
             'ok': True,
@@ -250,13 +454,31 @@ def execute_sync_all(payload: dict, report_progress) -> dict:
             'market': market,
             'zsxq': zsxq,
             'mapping': mapping,
-            'analysis': analysis,
         }
     finally:
         db.close()
 
 
 sync_task_manager = SyncTaskManager()
+analysis_task_manager = StockAnalysisTaskManager()
+
+
+def execute_stock_analysis_task(payload: dict, report_progress) -> dict:
+    db = SessionLocal()
+    try:
+        logger.info('开始执行个股异动分析任务: payload=%s', payload)
+        service = AnalysisService(db)
+        result = service.analyze_stock(
+            payload['stock_code'],
+            payload.get('trade_date'),
+            days=int(payload.get('days', 7)),
+            use_llm=bool(payload.get('use_llm', True)),
+            report_progress=report_progress,
+        )
+        logger.info('个股异动分析任务步骤完成: payload=%s result=%s', payload, result)
+        return result
+    finally:
+        db.close()
 
 
 @app.on_event('startup')
@@ -475,7 +697,10 @@ def sync_zsxq(payload: SyncRequest, db: Session = Depends(get_db)) -> dict:
 @app.post('/api/sync/analysis')
 def sync_analysis(payload: SyncRequest, db: Session = Depends(get_db)) -> dict:
     service = AnalysisService(db)
-    mapping = service.rebuild_sector_mappings(days=max(payload.days, 7))
+    mapping = service.rebuild_sector_mappings(
+        days=max(payload.days, 7),
+        akshare_full_refresh=payload.akshare_full_refresh,
+    )
     analysis = service.run_analysis(days=payload.days, top_n=payload.top_n, use_llm=payload.use_llm)
     return {'ok': True, 'mapping': mapping, 'analysis': analysis}
 
@@ -519,6 +744,23 @@ async def sync_all_ws(websocket: WebSocket, task_id: str) -> None:
             await websocket.close()
 
 
+@app.websocket('/ws/analysis/{task_id}')
+async def stock_analysis_ws(websocket: WebSocket, task_id: str) -> None:
+    connected = await analysis_task_manager.connect(task_id, websocket)
+    if not connected:
+        await websocket.close(code=4404, reason='task_not_found')
+        return
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await analysis_task_manager.disconnect(task_id, websocket)
+        with contextlib.suppress(Exception):
+            await websocket.close()
+
+
 @app.get('/api/trade-dates')
 def trade_dates(db: Session = Depends(get_db)) -> dict:
     return {'items': MarketService(db).list_trade_dates()}
@@ -554,3 +796,89 @@ def list_stocks(
 @app.get('/api/stocks/{code}')
 def stock_detail(code: str, trade_date: str | None = Query(default=None), db: Session = Depends(get_db)) -> dict:
     return MarketService(db).get_stock_detail(code, trade_date=trade_date)
+
+
+@app.post('/api/stocks/{code}/analysis')
+async def create_stock_analysis_task(
+    code: str,
+    payload: SyncRequest,
+    trade_date: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> dict:
+    market_service = MarketService(db)
+    normalized_code = market_service._normalize_code(code)
+    latest_trade_date = market_service.get_latest_trade_date()
+    target_trade_date_text = trade_date or (latest_trade_date.isoformat() if latest_trade_date else None)
+    if not target_trade_date_text:
+        logger.warning('创建个股异动分析任务失败: code=%s 无可用交易日', normalized_code)
+        raise HTTPException(status_code=400, detail='暂无可用交易日数据，无法创建异动分析任务。')
+    parsed_trade_date = parse_datetime(target_trade_date_text)
+    if parsed_trade_date is None:
+        logger.warning('创建个股异动分析任务失败: code=%s trade_date=%s 交易日格式非法', normalized_code, target_trade_date_text)
+        raise HTTPException(status_code=400, detail='交易日格式非法，无法创建异动分析任务。')
+    target_trade_date = parsed_trade_date.date()
+    target_trade_date_text = target_trade_date.isoformat()
+
+    existing = db.execute(
+        select(StockAnalysis).where(
+            StockAnalysis.stock_code == normalized_code,
+            StockAnalysis.trade_date == target_trade_date,
+        )
+    ).scalar_one_or_none()
+    if market_service._analysis_ready(existing):
+        logger.info('复用已有个股异动分析结果: code=%s trade_date=%s', normalized_code, target_trade_date_text)
+        return {
+            'ok': True,
+            'task_id': '',
+            'status': 'completed',
+            'stage': 'completed',
+            'progress': 100,
+            'message': '该股票异动分析结果已存在。',
+            'reused': True,
+        }
+
+    task, reused = await analysis_task_manager.create(
+        {
+            'stock_code': normalized_code,
+            'trade_date': target_trade_date_text,
+            'days': payload.days,
+            'use_llm': payload.use_llm,
+        }
+    )
+    return {
+        'ok': True,
+        'task_id': task['task_id'],
+        'status': task['status'],
+        'stage': task['stage'],
+        'progress': task['progress'],
+        'message': '已有该股票的异动分析任务在执行，已接入当前任务。' if reused else task['message'],
+        'reused': reused,
+    }
+
+
+@app.get('/api/stocks/{code}/analysis/current')
+def current_stock_analysis_task(
+    code: str,
+    trade_date: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> dict:
+    market_service = MarketService(db)
+    normalized_code = market_service._normalize_code(code)
+    latest_trade_date = market_service.get_latest_trade_date()
+    target_trade_date_text = trade_date or (latest_trade_date.isoformat() if latest_trade_date else None)
+    if not target_trade_date_text:
+        logger.info('查询个股异动分析当前任务: code=%s 无可用交易日', normalized_code)
+        return {'ok': True, 'task': None}
+    parsed_trade_date = parse_datetime(target_trade_date_text)
+    if parsed_trade_date is None:
+        logger.warning('查询个股异动分析当前任务失败: code=%s trade_date=%s 交易日格式非法', normalized_code, target_trade_date_text)
+        raise HTTPException(status_code=400, detail='交易日格式非法，无法查询异动分析任务。')
+    target_trade_date_text = parsed_trade_date.date().isoformat()
+    task = analysis_task_manager.get_task_snapshot(normalized_code, target_trade_date_text)
+    logger.info(
+        '查询个股异动分析当前任务: code=%s trade_date=%s found=%s',
+        normalized_code,
+        target_trade_date_text,
+        bool(task),
+    )
+    return {'ok': True, 'task': task}

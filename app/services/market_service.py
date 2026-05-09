@@ -3,6 +3,10 @@ from __future__ import annotations
 from datetime import date, datetime
 import logging
 
+from app.akshare_request_patch import apply_akshare_request_patch
+
+apply_akshare_request_patch()
+
 import akshare as ak
 import pandas as pd
 from sqlalchemy import desc, select
@@ -36,6 +40,14 @@ class MarketService:
             return float(value)
         except (TypeError, ValueError):
             return None
+
+    @staticmethod
+    def _analysis_ready(analysis: StockAnalysis | None) -> bool:
+        if analysis is None:
+            return False
+        if not analysis.llm_analysis:
+            return False
+        return analysis.llm_analysis.strip() != (analysis.summary or '').strip()
 
     def sync_stock_master(self, force_refresh: bool = False) -> dict:
         logger.info('开始同步股票基础信息: force_refresh=%s', force_refresh)
@@ -138,12 +150,23 @@ class MarketService:
         return row[0] if row else None
 
     def _primary_sector_map(self) -> dict[str, str]:
-        stmt = (
-            select(StockSector.stock_code, Sector.name)
+        rows = self.session.execute(
+            select(StockSector.stock_code, Sector.name, StockSector.source, StockSector.relation_type, StockSector.is_primary)
             .join(Sector, Sector.sector_id == StockSector.sector_id)
             .where(StockSector.is_primary.is_(True))
-        )
-        return {code: name for code, name in self.session.execute(stmt).all()}
+        ).all()
+        result: dict[str, tuple[str, int]] = {}
+        priority_map = {
+            ('topic_classifier', 'concept'): 300,
+            ('akshare_concept', 'concept'): 200,
+            ('akshare_industry', 'industry'): 100,
+        }
+        for code, name, source, relation_type, _ in rows:
+            priority = priority_map.get((source, relation_type), 0)
+            current = result.get(code)
+            if current is None or priority > current[1]:
+                result[code] = (name, priority)
+        return {code: value[0] for code, value in result.items()}
 
     def list_ranked_stocks(self, trade_date: str | None = None, sector: str | None = None, limit: int = 100) -> list[dict]:
         target_date = parse_datetime(trade_date).date() if trade_date else self.get_latest_trade_date()
@@ -177,7 +200,7 @@ class MarketService:
                 'price': bar.close_price,
                 'trade_date': target_date.isoformat(),
                 'summary': analysis.summary if analysis else '',
-                'llm_ready': bool(analysis and analysis.llm_analysis),
+                'llm_ready': self._analysis_ready(analysis),
             })
         return items
 
@@ -246,6 +269,7 @@ class MarketService:
                 'catalyst': analysis.catalyst if analysis else '',
                 'risk_hint': analysis.risk_hint if analysis else '',
                 'source_refs': split_codes(analysis.source_refs) if analysis and analysis.source_refs else [],
+                'ready': self._analysis_ready(analysis),
             },
             'sectors': sectors,
             'research_items': [

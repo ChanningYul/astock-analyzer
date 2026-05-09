@@ -437,7 +437,27 @@ textarea {
 .stock-line-right {
   flex: none;
   min-width: 90px;
+  gap: 8px;
   justify-content: flex-end;
+}
+
+.stock-analysis-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.stock-analysis-badge.running {
+  background: #eff6ff;
+  color: #2563eb;
+}
+
+.stock-analysis-badge.ready {
+  background: #f0fdf4;
+  color: #16a34a;
 }
 
 .stock-pct {
@@ -575,6 +595,24 @@ textarea {
 .detail-analysis-text {
   line-height: 1.7;
   color: #0f172a;
+}
+
+.detail-task {
+  margin: 10px 0 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #eff6ff;
+}
+
+.detail-task.error {
+  background: #fef2f2;
+}
+
+.detail-task-note {
+  margin-top: 8px;
+  color: #475569;
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .detail-subtle-text,
