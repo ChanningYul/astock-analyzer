@@ -4,9 +4,9 @@
 与是否使用代理无关。须在首次 `import akshare` 且会用到 `request_with_retry` 之前调用
 `apply_akshare_request_patch()`。
 
-默认 `Session.trust_env = True`，会遵循 HTTP(S)_PROXY 等环境变量，并在变量为空时尝试读取
-GNOME「手动代理」（gsettings）。若需直连、或环境变量里残留失效代理，可设置
-`ASTOCK_AKSHARE_HTTP_TRUST_ENV=0`。
+默认直连：`Session.trust_env = False`，不向 requests 传入代理（忽略 HTTP(S)_PROXY 与 GNOME 手动代理）。
+若需在受限网络下使用系统/环境变量/GNOME 代理拉取东财数据，设置 `ASTOCK_AKSHARE_HTTP_TRUST_ENV=1`
+（或 `true`/`yes`/`on`）。
 """
 from __future__ import annotations
 
@@ -121,16 +121,14 @@ def apply_akshare_request_patch() -> None:
         for attempt in range(max_retries):
             try:
                 with requests.Session() as session:
-                    raw_trust = os.environ.get('ASTOCK_AKSHARE_HTTP_TRUST_ENV', '').strip().lower()
-                    if raw_trust in ('0', 'false', 'no', 'off'):
-                        session.trust_env = False
-                    else:
-                        session.trust_env = True
+                    raw = os.environ.get('ASTOCK_AKSHARE_HTTP_TRUST_ENV', '').strip().lower()
+                    use_system_proxy = raw in ('1', 'true', 'yes', 'on')
+                    session.trust_env = use_system_proxy
                     adapter = HTTPAdapter(pool_connections=1, pool_maxsize=1)
                     session.mount('http://', adapter)
                     session.mount('https://', adapter)
                     session.headers.update(_DEFAULT_HEADERS)
-                    proxies = _session_proxy_dict() if session.trust_env else None
+                    proxies = _session_proxy_dict() if use_system_proxy else None
                     response = session.get(url, params=params, timeout=timeout, proxies=proxies)
                     response.raise_for_status()
                     return response

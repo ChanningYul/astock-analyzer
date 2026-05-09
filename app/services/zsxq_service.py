@@ -29,6 +29,43 @@ class ZsxqService:
     def __init__(self, session: Session):
         self.session = session
 
+    def _get_or_create_group(self, group_id: int, *, cache: dict[int, ZsxqGroup] | None = None) -> ZsxqGroup:
+        if cache is not None and group_id in cache:
+            return cache[group_id]
+        group = self.session.get(ZsxqGroup, group_id)
+        if group is None:
+            group = next(
+                (obj for obj in self.session.new if isinstance(obj, ZsxqGroup) and obj.group_id == group_id),
+                None,
+            )
+        if group is None:
+            group = ZsxqGroup(group_id=group_id)
+            self.session.add(group)
+        if cache is not None:
+            cache[group_id] = group
+        return group
+
+    def _get_or_create_research_item(self, item_id: str, source_item_id: str) -> ResearchItem:
+        cache = getattr(self, '_research_item_sync_cache', None)
+        if cache is not None and item_id in cache:
+            return cache[item_id]
+        item = self.session.get(ResearchItem, item_id)
+        if item is None:
+            item = self.session.execute(
+                select(ResearchItem).where(ResearchItem.source_item_id == source_item_id)
+            ).scalar_one_or_none()
+        if item is None:
+            item = next(
+                (obj for obj in self.session.new if isinstance(obj, ResearchItem) and obj.item_id == item_id),
+                None,
+            )
+        if item is None:
+            item = ResearchItem(item_id=item_id, source='zsxq', source_item_id=source_item_id)
+            self.session.add(item)
+        if cache is not None:
+            cache[item_id] = item
+        return item
+
     def get_token(self) -> str:
         return get_setting(self.session, 'zsxq.token', settings.zsxq_token)
 
@@ -138,14 +175,15 @@ class ZsxqService:
             logger.info('开始刷新知识星球分组列表')
             data = self._api_get('/v2/groups')
             groups = []
+            group_cache: dict[int, ZsxqGroup] = {}
             for raw_group in data.get('groups', []):
                 group_id = int(raw_group.get('group_id', 0))
                 if not group_id:
                     continue
-                group = self.session.get(ZsxqGroup, group_id)
-                if group is None:
-                    group = ZsxqGroup(group_id=group_id, enabled=True, weight=1)
-                    self.session.add(group)
+                group = self._get_or_create_group(group_id, cache=group_cache)
+                if group.created_at is None:
+                    group.enabled = True
+                    group.weight = 1
                 group.name = raw_group.get('name', '')
                 group.group_type = raw_group.get('type', '')
                 group.member_count = int(raw_group.get('statistics', {}).get('members', {}).get('count', 0) or 0)
@@ -170,11 +208,9 @@ class ZsxqService:
     def save_group_configs(self, items: list[dict]) -> list[dict]:
         try:
             logger.info('开始保存知识星球分组配置: count=%s', len(items))
+            group_cache: dict[int, ZsxqGroup] = {}
             for payload in items:
-                group = self.session.get(ZsxqGroup, payload['group_id'])
-                if group is None:
-                    group = ZsxqGroup(group_id=payload['group_id'])
-                    self.session.add(group)
+                group = self._get_or_create_group(payload['group_id'], cache=group_cache)
                 group.name = payload.get('name', group.name)
                 group.group_type = payload.get('group_type', group.group_type)
                 group.enabled = bool(payload.get('enabled', group.enabled))
@@ -236,10 +272,7 @@ class ZsxqService:
 
     def _upsert_research_item(self, payload: dict, stock_df: pd.DataFrame | None, weight: int = 1) -> None:
         item_id = f'zsxq_{payload["topic_id"]}'
-        item = self.session.get(ResearchItem, item_id)
-        if item is None:
-            item = ResearchItem(item_id=item_id, source='zsxq', source_item_id=str(payload['topic_id']))
-            self.session.add(item)
+        item = self._get_or_create_research_item(item_id, str(payload['topic_id']))
         codes = extract_stock_codes(payload['content'], stock_df) if stock_df is not None else []
         title = payload['content'].replace("\n", ' ').strip()[:80] if payload['content'] else f'主题 {payload["topic_id"]}'
         item.group_id = payload['group_id']
@@ -250,10 +283,9 @@ class ZsxqService:
         item.stock_codes = join_codes(codes)
         item.raw_json = json_dumps(payload['raw_json'])
 
-        group = self.session.get(ZsxqGroup, payload['group_id'])
-        if group is None:
-            group = ZsxqGroup(group_id=payload['group_id'], enabled=True, weight=weight, name=payload['group_name'])
-            self.session.add(group)
+        group = self._get_or_create_group(payload['group_id'])
+        if not group.name:
+            group.weight = weight
         group.name = payload['group_name'] or group.name
         group.last_synced_at = utc_now()
 
@@ -268,6 +300,7 @@ class ZsxqService:
             cutoff = utc_now() - timedelta(days=days)
             stock_df = self._load_stock_df()
             total = 0
+            self._research_item_sync_cache: dict[str, ResearchItem] = {}
             for group in groups:
                 logger.info('开始同步分组话题: group_id=%s name=%s', group.group_id, group.name)
                 end_time = None
@@ -307,6 +340,9 @@ class ZsxqService:
             self.session.rollback()
             logger.exception('通过知识星球 API 同步话题失败')
             raise
+        finally:
+            if hasattr(self, '_research_item_sync_cache'):
+                del self._research_item_sync_cache
 
     def _import_from_legacy_sqlite(self, days: int = 30) -> int:
         sqlite_path = self._resolve_legacy_sqlite_path()
@@ -324,13 +360,17 @@ class ZsxqService:
         connection.close()
         stock_df = self._load_stock_df()
         total = 0
-        for row in rows:
-            raw_topic = json.loads(row['raw'])
-            parsed = self._parse_topic(raw_topic)
-            if parsed is None:
-                continue
-            self._upsert_research_item(parsed, stock_df)
-            total += 1
+        self._research_item_sync_cache: dict[str, ResearchItem] = {}
+        try:
+            for row in rows:
+                raw_topic = json.loads(row['raw'])
+                parsed = self._parse_topic(raw_topic)
+                if parsed is None:
+                    continue
+                self._upsert_research_item(parsed, stock_df)
+                total += 1
+        finally:
+            del self._research_item_sync_cache
         self.session.commit()
         logger.info('旧 SQLite 导入完成: imported=%s', total)
         return total

@@ -49,16 +49,61 @@ class MarketService:
             return False
         return analysis.llm_analysis.strip() != (analysis.summary or '').strip()
 
+    def _get_or_create_stock_profile(self, code: str, cache: dict[str, StockProfile] | None = None) -> StockProfile:
+        if cache is not None and code in cache:
+            return cache[code]
+        profile = self.session.get(StockProfile, code)
+        if profile is None:
+            profile = next(
+                (obj for obj in self.session.new if isinstance(obj, StockProfile) and obj.code == code),
+                None,
+            )
+        if profile is None:
+            profile = StockProfile(code=code)
+            self.session.add(profile)
+        if cache is not None:
+            cache[code] = profile
+        return profile
+
+    def _get_or_create_market_bar(self, bar_id: str, cache: dict[str, MarketBar] | None = None) -> MarketBar:
+        if cache is not None and bar_id in cache:
+            return cache[bar_id]
+        parts = bar_id.removeprefix('bar_').rsplit('_', 2)
+        stock_code = parts[0] if parts else ''
+        trade_date = date.fromisoformat(parts[1]) if len(parts) > 1 else date.today()
+        interval = parts[2] if len(parts) > 2 else '1d'
+        bar = self.session.get(MarketBar, bar_id)
+        if bar is None:
+            bar = self.session.execute(
+                select(MarketBar).where(
+                    MarketBar.stock_code == stock_code,
+                    MarketBar.trade_date == trade_date,
+                    MarketBar.interval == interval,
+                )
+            ).scalar_one_or_none()
+        if bar is None:
+            bar = next(
+                (obj for obj in self.session.new if isinstance(obj, MarketBar) and obj.bar_id == bar_id),
+                None,
+            )
+        if bar is None:
+            bar = MarketBar(bar_id=bar_id, stock_code=stock_code, trade_date=trade_date, interval=interval)
+            self.session.add(bar)
+        if cache is not None:
+            cache[bar_id] = bar
+        return bar
+
     def sync_stock_master(self, force_refresh: bool = False) -> dict:
         logger.info('开始同步股票基础信息: force_refresh=%s', force_refresh)
         df = get_stock_list(force_refresh=force_refresh)
+        df = df.copy()
+        df['code_norm'] = df['code'].apply(self._normalize_code)
+        df = df.drop_duplicates(subset=['code_norm'], keep='first')
+        profile_cache: dict[str, StockProfile] = {}
         count = 0
         for _, row in df.iterrows():
-            code = self._normalize_code(row['code'])
-            profile = self.session.get(StockProfile, code)
-            if profile is None:
-                profile = StockProfile(code=code)
-                self.session.add(profile)
+            code = row['code_norm']
+            profile = self._get_or_create_stock_profile(code, profile_cache)
             profile.name = str(row.get('name', ''))
             count += 1
         self.session.commit()
@@ -87,23 +132,20 @@ class MarketService:
             raw['industry'] = ''
 
         trade_date = date.today()
-        rows = raw.dropna(subset=['pct_change', 'code']).sort_values('pct_change', ascending=False).head(limit)
+        rows = raw.dropna(subset=['pct_change', 'code']).sort_values('pct_change', ascending=False)
+        rows = rows.drop_duplicates(subset=['code'], keep='first').head(limit)
+        profile_cache: dict[str, StockProfile] = {}
+        bar_cache: dict[str, MarketBar] = {}
         count = 0
         for rank_no, (_, row) in enumerate(rows.iterrows(), start=1):
             code = row['code']
-            profile = self.session.get(StockProfile, code)
-            if profile is None:
-                profile = StockProfile(code=code)
-                self.session.add(profile)
+            profile = self._get_or_create_stock_profile(code, profile_cache)
             profile.name = row['name']
             if row.get('industry'):
                 profile.industry = row['industry']
 
             bar_id = f'bar_{code}_{trade_date.isoformat()}_1d'
-            bar = self.session.get(MarketBar, bar_id)
-            if bar is None:
-                bar = MarketBar(bar_id=bar_id, stock_code=code, trade_date=trade_date, interval='1d')
-                self.session.add(bar)
+            bar = self._get_or_create_market_bar(bar_id, bar_cache)
             bar.stock_name = row['name']
             bar.open_price = self._to_float(row.get('open_price'))
             bar.close_price = self._to_float(row.get('latest_price'))
@@ -121,10 +163,7 @@ class MarketService:
 
     def enrich_stock_profile(self, code: str) -> dict:
         code = self._normalize_code(code)
-        profile = self.session.get(StockProfile, code)
-        if profile is None:
-            profile = StockProfile(code=code)
-            self.session.add(profile)
+        profile = self._get_or_create_stock_profile(code)
 
         try:
             info = ak.stock_individual_info_em(symbol=code)

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import hashlib
 import logging
 
@@ -9,11 +9,11 @@ from app.akshare_request_patch import apply_akshare_request_patch
 
 apply_akshare_request_patch()
 
-import akshare as ak
 import pandas as pd
 from sqlalchemy import delete, desc, func, select
 from sqlalchemy.orm import Session
 
+from app.board_sector_fetch import CONCEPT_PROVIDER_CHAIN, INDUSTRY_PROVIDER_CHAIN, resolve_board_pair
 from app.config import settings
 from app.models import MarketBar, NewsItem, ResearchItem, Sector, StockAnalysis, StockProfile, StockSector, ZsxqGroup
 from app.services.common import join_codes, make_id, parse_datetime, split_codes, utc_now
@@ -45,6 +45,50 @@ class AnalysisService:
             if text.startswith(prefix):
                 text = text[len(prefix):]
         return text.zfill(6)
+
+    def _get_or_create_stock_profile(self, code: str) -> StockProfile:
+        cache = getattr(self, '_stock_profile_sync_cache', None)
+        if cache is not None and code in cache:
+            return cache[code]
+
+        profile = self.session.get(StockProfile, code)
+        if profile is None:
+            profile = next(
+                (obj for obj in self.session.new if isinstance(obj, StockProfile) and obj.code == code),
+                None,
+            )
+        if profile is None:
+            profile = StockProfile(code=code)
+            self.session.add(profile)
+        if cache is not None:
+            cache[code] = profile
+        return profile
+
+    def _get_or_create_stock_analysis(self, code: str, trade_date: date) -> StockAnalysis:
+        analysis_id = f'analysis_{code}_{trade_date.isoformat()}'
+        cache = getattr(self, '_stock_analysis_sync_cache', None)
+        if cache is not None and analysis_id in cache:
+            return cache[analysis_id]
+
+        analysis = self.session.get(StockAnalysis, analysis_id)
+        if analysis is None:
+            analysis = self.session.execute(
+                select(StockAnalysis).where(
+                    StockAnalysis.stock_code == code,
+                    StockAnalysis.trade_date == trade_date,
+                )
+            ).scalar_one_or_none()
+        if analysis is None:
+            analysis = next(
+                (obj for obj in self.session.new if isinstance(obj, StockAnalysis) and obj.analysis_id == analysis_id),
+                None,
+            )
+        if analysis is None:
+            analysis = StockAnalysis(analysis_id=analysis_id, stock_code=code, trade_date=trade_date)
+            self.session.add(analysis)
+        if cache is not None:
+            cache[analysis_id] = analysis
+        return analysis
 
     def ensure_sector_catalog(self) -> None:
         created = 0
@@ -236,10 +280,7 @@ class AnalysisService:
         for code, stock_name in pairs:
             profile = profile_by_code.get(code)
             if profile is None:
-                profile = self.session.get(StockProfile, code)
-            if profile is None:
-                profile = StockProfile(code=code)
-                self.session.add(profile)
+                profile = self._get_or_create_stock_profile(code)
             profile_by_code[code] = profile
             if stock_name:
                 profile.name = stock_name
@@ -288,18 +329,22 @@ class AnalysisService:
             'stale_mapping_rows_removed': 0,
         }
         board_specs = [
-            ('industry', 'akshare_industry', ak.stock_board_industry_name_em, ak.stock_board_industry_cons_em),
-            ('concept', 'akshare_concept', ak.stock_board_concept_name_em, ak.stock_board_concept_cons_em),
+            ('industry', 'akshare_industry', INDUSTRY_PROVIDER_CHAIN),
+            ('concept', 'akshare_concept', CONCEPT_PROVIDER_CHAIN),
         ]
 
         concept_pct_by_name: dict[str, float] = {}
         concept_size_by_name: dict[str, int] = {}
         self._sector_sync_cache: dict[str, Sector] = {}
+        self._stock_profile_sync_cache: dict[str, StockProfile] = {}
 
         try:
-            for sector_type, source, board_loader, cons_loader in board_specs:
+            for sector_type, source, provider_chain in board_specs:
                 logger.info('开始获取板块列表: type=%s source=%s', sector_type, source)
-                board_df = board_loader()
+                board_df, cons_loader, _ = resolve_board_pair(
+                    list(provider_chain),
+                    sector_type=sector_type,
+                )
                 board_names = self._extract_board_names(board_df)
                 board_names = list(dict.fromkeys(board_names))
                 keep = {name for name in board_names if name}
@@ -352,6 +397,7 @@ class AnalysisService:
             return stats
         finally:
             del self._sector_sync_cache
+            del self._stock_profile_sync_cache
 
     def _mark_akshare_concept_primary(
         self,
@@ -458,12 +504,17 @@ class AnalysisService:
         self.session.execute(delete(StockSector).where(StockSector.source == 'topic_classifier'))
         inserts = 0
         top_by_stock: dict[str, tuple[str, float]] = {}
+        seen_topic_mappings: set[tuple[str, str, str]] = set()
         for result in results:
             sector = self.session.get(Sector, result.name)
             if sector is None:
                 sector = Sector(sector_id=result.name, name=result.name, sector_type='concept', source='classifier')
                 self.session.add(sector)
             for stock in result.stocks:
+                mapping_key = (stock.code, sector.sector_id, 'topic_classifier')
+                if mapping_key in seen_topic_mappings:
+                    continue
+                seen_topic_mappings.add(mapping_key)
                 confidence = round(stock.weight / max(result.total_mentions, 1), 4)
                 mapping = StockSector(
                     mapping_id=make_id('sector'),
@@ -547,6 +598,7 @@ class AnalysisService:
             logger.info('个股新闻同步结束: code=%s 无新增新闻', code)
             return
         inserted = 0
+        seen_news_keys: set[tuple[str, str, datetime | None]] = set()
         for _, row in news_df.head(5).iterrows():
             published_at = None
             raw_date = row.get('date')
@@ -555,10 +607,15 @@ class AnalysisService:
                     published_at = datetime.fromisoformat(f'{raw_date}T00:00:00')
                 except ValueError:
                     published_at = None
+            title = str(row.get('title', ''))[:255]
+            news_key = (code, title, published_at)
+            if news_key in seen_news_keys:
+                continue
+            seen_news_keys.add(news_key)
             exists = self.session.execute(
                 select(NewsItem).where(
                     NewsItem.stock_code == code,
-                    NewsItem.title == str(row.get('title', ''))[:255],
+                    NewsItem.title == title,
                     NewsItem.published_at == published_at,
                 )
             ).scalar_one_or_none()
@@ -567,7 +624,7 @@ class AnalysisService:
             news = NewsItem(
                 news_id=make_id('news'),
                 stock_code=code,
-                title=str(row.get('title', ''))[:255],
+                title=title,
                 content=str(row.get('content', '')),
                 published_at=published_at,
                 source='东方财富',
@@ -608,6 +665,7 @@ class AnalysisService:
         primary_sector, peers_map = self._sector_context()
         logger.info('异动分析输入统计: trade_date=%s bars=%s research_codes=%s sector_codes=%s', trade_date.isoformat(), len(bars), len(research_map), len(primary_sector))
         count = 0
+        self._stock_analysis_sync_cache: dict[str, StockAnalysis] = {}
         for index, bar in enumerate(bars, start=1):
             posts = research_map.get(bar.stock_code, [])
             sector_name = primary_sector.get(bar.stock_code, '')
@@ -643,11 +701,7 @@ class AnalysisService:
                 sector_name,
                 posts,
             )
-            analysis_id = f'analysis_{bar.stock_code}_{trade_date.isoformat()}'
-            analysis = self.session.get(StockAnalysis, analysis_id)
-            if analysis is None:
-                analysis = StockAnalysis(analysis_id=analysis_id, stock_code=bar.stock_code, trade_date=trade_date)
-                self.session.add(analysis)
+            analysis = self._get_or_create_stock_analysis(bar.stock_code, trade_date)
             analysis.stock_name = bar.stock_name
             analysis.sector_name = sector_name
             analysis.pct_change = bar.pct_change
@@ -660,6 +714,7 @@ class AnalysisService:
                 self._sync_news(bar.stock_code)
             count += 1
         self.session.commit()
+        del self._stock_analysis_sync_cache
         logger.info('异动分析完成: trade_date=%s count=%s', trade_date.isoformat(), count)
         return {'count': count, 'trade_date': trade_date.isoformat()}
 
@@ -754,12 +809,8 @@ class AnalysisService:
         if report_progress:
             report_progress('persisting', 90, '正在保存异动分析结果...')
 
-        analysis_id = f'analysis_{code}_{target_date.isoformat()}'
-        analysis = self.session.get(StockAnalysis, analysis_id)
-        created = analysis is None
-        if analysis is None:
-            analysis = StockAnalysis(analysis_id=analysis_id, stock_code=code, trade_date=target_date)
-            self.session.add(analysis)
+        analysis = self._get_or_create_stock_analysis(code, target_date)
+        created = analysis.created_at is None
 
         analysis.stock_name = bar.stock_name
         analysis.sector_name = sector_name
