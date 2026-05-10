@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 import hashlib
 import logging
 
@@ -15,9 +15,8 @@ from sqlalchemy.orm import Session
 
 from app.board_sector_fetch import CONCEPT_PROVIDER_CHAIN, INDUSTRY_PROVIDER_CHAIN, resolve_board_pair
 from app.config import settings
-from app.models import MarketBar, NewsItem, ResearchItem, Sector, StockAnalysis, StockProfile, StockSector, ZsxqGroup
+from app.models import MarketBar, ResearchItem, Sector, StockAnalysis, StockProfile, StockSector, ZsxqGroup
 from app.services.common import join_codes, make_id, parse_datetime, split_codes, utc_now
-from fetchers.news_fetcher import get_stock_news
 from interpreters.llm_interpreter import stock_interpret
 from sectors.classifier import SECTOR_EMOJI, classify_topics
 
@@ -587,54 +586,6 @@ class AnalysisService:
                 peers[code] = [name for name in names if name != profiles.get(code, code)][:5]
         return primary_sector, peers
 
-    def _sync_news(self, code: str, days: int = 3) -> None:
-        logger.info('开始同步个股新闻: code=%s days=%s', code, days)
-        try:
-            news_df = get_stock_news(code, days=days)
-        except Exception:
-            logger.exception('个股新闻同步失败: code=%s', code)
-            return
-        if news_df is None or news_df.empty:
-            logger.info('个股新闻同步结束: code=%s 无新增新闻', code)
-            return
-        inserted = 0
-        seen_news_keys: set[tuple[str, str, datetime | None]] = set()
-        for _, row in news_df.head(5).iterrows():
-            published_at = None
-            raw_date = row.get('date')
-            if raw_date:
-                try:
-                    published_at = datetime.fromisoformat(f'{raw_date}T00:00:00')
-                except ValueError:
-                    published_at = None
-            title = str(row.get('title', ''))[:255]
-            news_key = (code, title, published_at)
-            if news_key in seen_news_keys:
-                continue
-            seen_news_keys.add(news_key)
-            exists = self.session.execute(
-                select(NewsItem).where(
-                    NewsItem.stock_code == code,
-                    NewsItem.title == title,
-                    NewsItem.published_at == published_at,
-                )
-            ).scalar_one_or_none()
-            if exists is not None:
-                continue
-            news = NewsItem(
-                news_id=make_id('news'),
-                stock_code=code,
-                title=title,
-                content=str(row.get('content', '')),
-                published_at=published_at,
-                source='东方财富',
-                url=str(row.get('url', '')),
-                raw_json=row.to_json(force_ascii=False),
-            )
-            self.session.add(news)
-            inserted += 1
-        logger.info('个股新闻同步完成: code=%s inserted=%s fetched=%s', code, inserted, len(news_df))
-
     def _fallback_summary(self, code: str, name: str, pct_change: float | None, sector_name: str, posts: list[dict]) -> tuple[str, str, str]:
         move = f'{pct_change:.2f}%' if pct_change is not None else '暂无'
         catalyst = posts[0]['text'][:80].replace("\n", ' ') if posts else f'{sector_name or "市场情绪"}相关热度抬升'
@@ -710,8 +661,6 @@ class AnalysisService:
             analysis.catalyst = catalyst
             analysis.risk_hint = risk
             analysis.source_refs = join_codes([bar.stock_code])
-            if index <= 20:
-                self._sync_news(bar.stock_code)
             count += 1
         self.session.commit()
         del self._stock_analysis_sync_cache
@@ -773,10 +722,6 @@ class AnalysisService:
             sector_name,
             len(bars),
         )
-
-        if report_progress:
-            report_progress('syncing_news', 35, '正在同步相关新闻...')
-        self._sync_news(code)
 
         summary, catalyst, risk = self._fallback_summary(
             code,

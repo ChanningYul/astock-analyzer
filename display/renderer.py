@@ -196,35 +196,6 @@ def render_llm_interpretation(code: str, name: str, interpretation: str,
     return report
 
 
-def render_news(news_list: list[dict],
-                report: MarkdownReport = None) -> MarkdownReport:
-    """渲染新闻列表"""
-    if report is None:
-        report = MarkdownReport()
-
-    report.heading("📰 相关新闻", 2)
-
-    if not news_list:
-        report.text("*（暂无相关新闻）*")
-        return report
-
-    for i, news in enumerate(news_list, 1):
-        title = news.get("title", "无标题")
-        source = news.get("source", "")
-        time_str = news.get("time", "")
-        url = news.get("url", "")
-
-        meta = " | ".join(p for p in [source, time_str] if p)
-        report.bold(f"{i}. {title}")
-        if meta:
-            report.text(f"   *{meta}*")
-        if url:
-            report.link("原文链接", url)
-        report.empty()
-
-    return report
-
-
 def render_sector_analysis(sector_results, report: MarkdownReport = None) -> MarkdownReport:
     """渲染板块分类统计"""
     if report is None:

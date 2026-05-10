@@ -107,21 +107,6 @@ class ResearchItem(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
-class NewsItem(Base):
-    __tablename__ = 'news_items'
-    __table_args__ = (UniqueConstraint('stock_code', 'title', 'published_at', name='uq_stock_news'),)
-
-    news_id: Mapped[str] = mapped_column(String(80), primary_key=True)
-    stock_code: Mapped[str] = mapped_column(String(20), index=True)
-    title: Mapped[str] = mapped_column(String(255), default='')
-    content: Mapped[str] = mapped_column(Text, default='')
-    published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    source: Mapped[str] = mapped_column(String(50), default='')
-    url: Mapped[str] = mapped_column(String(500), default='')
-    raw_json: Mapped[str] = mapped_column(Text, default='')
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-
-
 class StockAnalysis(Base):
     __tablename__ = 'stock_analysis'
     __table_args__ = (UniqueConstraint('stock_code', 'trade_date', name='uq_stock_analysis_date'),)

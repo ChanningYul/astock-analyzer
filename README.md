@@ -9,7 +9,7 @@ A股市场信息分析系统。当前项目已从单一命令行流水线，扩�
 - 同步 A 股实时行情与股票基础资料
 - 抓取知识星球投研内容并提取相关股票
 - 自动进行板块归类与异动分析
-- 聚合新闻与 LLM 解读
+- 基于行情、K 线与知识星球投研生成 LLM 解读
 - 通过 Web 页面展示仪表盘、股票列表和个股详情
 
 ## 当前架构
@@ -26,7 +26,7 @@ app/                         # Web 后端主目录
 └── services/                # 业务服务层
     ├── market_service.py    # A股行情同步、股票列表、个股详情
     ├── zsxq_service.py      # 知识星球登录、分组配置、话题同步
-    ├── analysis_service.py  # 板块映射、异动分析、新闻聚合
+    ├── analysis_service.py  # 板块映射、异动分析
     └── common.py            # 通用工具函数
 
 frontend/                    # Vite 前端
@@ -45,7 +45,7 @@ scripts/
 
 ```
 main.py                      # 原命令行分析入口
-fetchers/                    # AKShare / 新闻抓取
+fetchers/                    # AKShare 行情抓取
 extractors/                  # 股票代码/名称提取
 storage/                     # 旧知识星球 SQLite 读取
 interpreters/                # LLM 解读
@@ -156,7 +156,7 @@ AKShare 实时行情 ──→ market_bars / stock_profiles
 research_items + stock_profiles
           └──────────────→ 板块分类 ──→ stock_sector_map
 
-market_bars + research_items + stock_sector_map + 新闻 + LLM
+market_bars + research_items + stock_sector_map + LLM
           └──────────────────────────→ stock_analysis
 
 前端页面 ──→ Dashboard / Stocks / Stock Detail API
@@ -194,7 +194,6 @@ AKShare 行情 + 知识星球 SQLite + 板块分类 + LLM 解读
 - `stock_sector_map`：股票与板块映射
 - `market_bars`：行情快照 / K 线基础数据
 - `research_items`：知识星球投研资讯
-- `news_items`：个股新闻
 - `stock_analysis`：异动分析结果
 - `auth_sessions`：扫码登录会话
 
@@ -202,7 +201,7 @@ AKShare 行情 + 知识星球 SQLite + 板块分类 + LLM 解读
 
 | 数据源 | 当前用途 | 接入方式 |
 |--------|----------|----------|
-| AKShare | A股行情、股票资料、新闻 | Python 库 |
+| AKShare | A股行情、股票资料 | Python 库 |
 | 知识星球 API | 星球列表、话题同步 | `requests` + Cookie Token |
 | 旧 SQLite | 知识星球回补导入 | `storage/database.py` / `sqlite3` |
 | 智谱AI | 个股异动解读 | `interpreters/llm_interpreter.py` |

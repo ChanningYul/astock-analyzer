@@ -22,7 +22,7 @@ TIMEOUT_SECONDS = 120
 SYSTEM_PROMPT = """\
 你是一位专业的A股市场分析师，擅长从多个维度解读个股异动。你的分析原则：
 
-1. 信息面优先：优先根据提供的资讯内容判断异动原因，资讯不可靠时明确标注"未经证实"
+1. 信息面优先：优先根据知识星球投研内容判断异动原因，信息不可靠时明确标注"未经证实"
 2. 多维度分析：从信息面、资金面、技术面三个角度综合判断，信息不足的维度简要说明
 3. 板块联动：关注同板块是否集体异动，区分"个股事件驱动"和"板块逻辑驱动"
 4. 独立判断：对社区讨论中的观点保持审慎，区分"事实"和"推测"
@@ -65,11 +65,11 @@ def _build_user_prompt(
         lines.append("## 涨幅榜概况")
         lines.append(top_gainers_context)
 
-    # ── 相关资讯 ──
+    # ── 相关投研 ──
     lines.append("")
     if related_posts:
-        lines.append(f"## 相关资讯（共{len(related_posts)}条，来自投资社区）")
-        lines.append("（注：以下资讯来自社区讨论，可能包含未经证实的信息，请审慎参考）")
+        lines.append(f"## 相关投研（共{len(related_posts)}条，来自知识星球）")
+        lines.append("（注：以下内容来自知识星球研报/社区讨论，可能包含未经证实的信息，请审慎参考）")
         for i, post in enumerate(related_posts[:5], 1):
             text = post.get("text", "").strip()
             created = post.get("created_at", "")
@@ -79,8 +79,8 @@ def _build_user_prompt(
                 meta = f"（{source} {created}）" if source else ""
                 lines.append(f"{i}. {preview} {meta}")
     else:
-        lines.append("## 相关资讯")
-        lines.append("暂无相关社区讨论")
+        lines.append("## 相关投研")
+        lines.append("暂无相关知识星球投研")
 
     # ── 输出要求 ──
     lines.append("")
@@ -195,9 +195,9 @@ def _format_output(
             text = post.get("text", "").strip()
             if text:
                 summaries.append(f"  - {text[:100].replace(chr(10), ' ')}")
-        news_section = "\n".join(summaries) if summaries else "  （暂无有效内容）"
+        research_section = "\n".join(summaries) if summaries else "  （暂无有效内容）"
     else:
-        news_section = "  （暂无相关资讯）"
+        research_section = "  （暂无相关投研）"
 
     if llm_analysis:
         analysis_section = llm_analysis
@@ -207,7 +207,7 @@ def _format_output(
     return (
         f"【{stock_name}({stock_code}) 异动解读】\n"
         f"{change_line}\n"
-        f"相关资讯：\n{news_section}\n"
+        f"相关投研：\n{research_section}\n"
         f"{analysis_section}"
     )
 

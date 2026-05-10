@@ -16,7 +16,7 @@ app/                         # Web 后端主目录
 └── services/                # 业务服务层
     ├── market_service.py    # A股行情同步、股票列表、个股详情
     ├── zsxq_service.py      # 知识星球登录、分组配置、话题同步
-    ├── analysis_service.py  # 板块映射、异动分析、新闻聚合
+    ├── analysis_service.py  # 板块映射、异动分析
     └── common.py            # 通用工具函数
 
 frontend/                    # Vite 前端
@@ -35,7 +35,7 @@ scripts/
 
 ```
 main.py                      # 原命令行分析入口
-fetchers/                    # AKShare / 新闻抓取
+fetchers/                    # AKShare 行情抓取
 extractors/                  # 股票代码/名称提取
 storage/                     # 旧知识星球 SQLite 读取
 interpreters/                # LLM 解读
@@ -55,7 +55,7 @@ vendor/zsxq-collector/       # 归档的 Go 采集器与 SQLite schema 参考
 4. 知识星球接入从固定读取本地 SQLite，升级为优先走官方 API 拉取，失败时再回退旧库导入。
 5. 新增知识星球登录辅助流程：生成二维码、手动粘贴 `zsxq_access_token`、保存到系统配置。
 6. 分组配置从硬编码目标星球，升级为数据库持久化管理 `zsxq_groups`。
-7. 新增分析结果持久化表，前后端可直接查询历史分析、新闻、板块映射和个股详情。
+7. 新增分析结果持久化表，前后端可直接查询历史分析、板块映射和个股详情。
 8. `requirements.txt` 已新增 `fastapi`、`uvicorn`、`sqlalchemy`、`duckdb`、`duckdb-engine`、`pydantic`、`qrcode` 等 Web 化依赖。
 
 ## 后端架构
@@ -86,7 +86,7 @@ vendor/zsxq-collector/       # 归档的 Go 采集器与 SQLite schema 参考
 - `AnalysisService`
   - 初始化板块目录
   - 根据近期投研内容重建股票-板块映射
-  - 结合行情、投研、新闻、LLM 输出异动分析
+  - 结合行情、投研、LLM 输出异动分析
   - 持久化到 `stock_analysis`
 
 ## 数据模型
@@ -100,7 +100,6 @@ vendor/zsxq-collector/       # 归档的 Go 采集器与 SQLite schema 参考
 - `stock_sector_map`：股票与板块映射
 - `market_bars`：行情快照 / K 线基础数据
 - `research_items`：知识星球投研资讯
-- `news_items`：个股新闻
 - `stock_analysis`：异动分析结果
 - `auth_sessions`：扫码登录会话
 
@@ -117,7 +116,7 @@ AKShare 实时行情 ──→ market_bars / stock_profiles
 research_items + stock_profiles
           └──────────────→ 板块分类 ──→ stock_sector_map
 
-market_bars + research_items + stock_sector_map + 新闻 + LLM
+market_bars + research_items + stock_sector_map + LLM
           └──────────────────────────→ stock_analysis
 
 前端页面 ──→ Dashboard / Stocks / Stock Detail API
@@ -199,7 +198,7 @@ python main.py --no-llm
 
 | 数据源 | 当前用途 | 接入方式 |
 |--------|----------|----------|
-| AKShare | A股行情、股票资料、新闻 | Python 库 |
+| AKShare | A股行情、股票资料 | Python 库 |
 | 知识星球 API | 星球列表、话题同步 | `requests` + Cookie Token |
 | 旧 SQLite | 知识星球回补导入 | `storage/database.py` / `sqlite3` |
 | 智谱AI | 个股异动解读 | `interpreters/llm_interpreter.py` |

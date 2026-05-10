@@ -34,7 +34,6 @@ def _load_env_file(env_path: Path) -> None:
 _load_env_file(Path(__file__).parent / ".env")
 
 from fetchers.akshare_fetcher import get_top_gainers, get_stock_list
-from fetchers.news_fetcher import get_stock_news
 from extractors.stock_extractor import extract_stock_codes
 from storage.database import get_weighted_topics, get_posts_by_stock
 from interpreters.llm_interpreter import stock_interpret
@@ -46,7 +45,6 @@ from display.renderer import (
     render_sector_analysis,
     render_summary,
     render_llm_interpretation,
-    render_news,
     render_error,
     render_info,
     print_report,
@@ -71,7 +69,6 @@ def run(
 ):
     """主流程"""
     interpretations: dict[str, str] = {}
-    all_news: list[dict] = []
 
     # ── 共享 Markdown 报告 ──
     report = MarkdownReport()
@@ -200,26 +197,7 @@ def run(
                 logger.warning("解读 %s(%s) 失败: %s", name, code, e)
                 render_error(f"解读 {name}({code}) 失败: {e}")
 
-    # ── 7. 相关新闻获取 ──
-    if target_codes:
-        render_info("正在获取相关新闻...")
-        for code in target_codes[:5]:
-            try:
-                news_df = get_stock_news(code, days=3)
-                if not news_df.empty:
-                    for _, row in news_df.head(3).iterrows():
-                        all_news.append({
-                            "title": row.get("title", ""),
-                            "source": "东方财富",
-                            "time": row.get("date", ""),
-                            "url": row.get("url", ""),
-                        })
-            except Exception as e:
-                logger.warning("获取 %s 新闻失败: %s", code, e)
-
-        render_news(all_news, report)
-
-    # ── 8. 总结 ──
+    # ── 7. 总结 ──
     render_summary(
         gainers_count=len(gainers_df) if gainers_df is not None else 0,
         hot_codes=hot_codes,
@@ -227,17 +205,17 @@ def run(
         report=report,
     )
 
-    # ── 9. 打印完整 Markdown 报告到终端 ──
+    # ── 8. 打印完整 Markdown 报告到终端 ──
     print_report(report)
 
-    # ── 10. 保存 Markdown 文件 ──
+    # ── 9. 保存 Markdown 文件 ──
     if save_file:
         final_md = report.build()
         save_report(final_md, output_dir)
 
-    # ── 11. 飞书推送 ──
+    # ── 10. 飞书推送 ──
     if push and push_webhook:
-        _push_report(push_webhook, gainers_df, hot_codes, interpretations, all_news)
+        _push_report(push_webhook, gainers_df, hot_codes, interpretations)
 
 
 def _push_report(
@@ -245,7 +223,6 @@ def _push_report(
     gainers_df,
     hot_codes: list[str],
     interpretations: dict[str, str],
-    news_list: list[dict],
 ):
     """将分析报告推送到飞书"""
     pusher = FeishuPusher(webhook_url=webhook_url)
@@ -260,11 +237,6 @@ def _push_report(
         lines.append("\n**LLM 解读：**")
         for code, text in interpretations.items():
             lines.append(f"- {text[:200]}")
-
-    if news_list:
-        lines.append("\n**相关新闻：**")
-        for news in news_list[:5]:
-            lines.append(f"- {news.get('title', '')}")
 
     content = "\n".join(lines)
 

@@ -12,7 +12,7 @@ import pandas as pd
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
-from app.models import MarketBar, NewsItem, ResearchItem, Sector, StockAnalysis, StockProfile, StockSector
+from app.models import MarketBar, ResearchItem, Sector, StockAnalysis, StockProfile, StockSector
 from app.services.common import make_id, parse_datetime, split_codes
 from fetchers.akshare_fetcher import get_stock_list
 
@@ -283,10 +283,6 @@ class MarketService:
             .order_by(desc(ResearchItem.published_at))
             .limit(10)
         ).scalars().all()
-        news = self.session.execute(
-            select(NewsItem).where(NewsItem.stock_code == code).order_by(desc(NewsItem.published_at)).limit(10)
-        ).scalars().all()
-
         return {
             'code': code,
             'name': profile.name if profile else (bar.stock_name if bar else ''),
@@ -320,15 +316,5 @@ class MarketService:
                     'content': item.content,
                 }
                 for item in research
-            ],
-            'news_items': [
-                {
-                    'title': item.title,
-                    'content': item.content,
-                    'source': item.source,
-                    'published_at': item.published_at.isoformat() if item.published_at else None,
-                    'url': item.url,
-                }
-                for item in news
             ],
         }

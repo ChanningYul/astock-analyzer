@@ -60,7 +60,6 @@ function formatSyncStage(stage) {
     zsxq: '同步知识星球数据',
     mapping: '重建板块映射',
     loading_context: '准备分析上下文',
-    syncing_news: '同步相关新闻',
     llm: '调用 LLM 分析',
     persisting: '保存分析结果',
     finalizing: '整理结果',
@@ -448,12 +447,6 @@ function renderDetail(detail, analysisTask) {
       <div class="subitem-title">${item.title || '未命名资讯'}</div>
     </div>
   `).join('') || '<div class="empty-inline">暂无投研资讯</div>';
-  const news = (detail.news_items || []).slice(0, 3).map((item) => `
-    <a class="detail-feed-item link-card" href="${item.url || '#'}" target="_blank" rel="noreferrer">
-      <div class="subitem-meta">${item.source || ''} ${item.published_at || ''}</div>
-      <div class="subitem-title">${item.title || '未命名新闻'}</div>
-    </a>
-  `).join('') || '<div class="empty-inline">暂无新闻</div>';
   const analysisReady = Boolean(detail.analysis?.ready);
   const progress = Math.max(0, Math.min(100, Number(analysisTask?.progress) || 0));
   const analysisText = analysisReady
@@ -505,10 +498,6 @@ function renderDetail(detail, analysisTask) {
         <div class="detail-block">
           <div class="detail-label">近期投研资讯</div>
           ${research}
-        </div>
-        <div class="detail-block">
-          <div class="detail-label">相关新闻</div>
-          ${news}
         </div>
       </div>
       <div class="detail-block summary-block">

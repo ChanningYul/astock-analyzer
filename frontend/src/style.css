@@ -642,12 +642,6 @@ textarea {
   border-bottom: none;
 }
 
-.link-card {
-  display: block;
-  color: inherit;
-  text-decoration: none;
-}
-
 .subitem-title {
   font-weight: 600;
   margin: 4px 0;

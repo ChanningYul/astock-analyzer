@@ -113,6 +113,10 @@ def _ensure_sectors_akshare_sync_column(conn) -> None:
         conn.execute(text('ALTER TABLE sectors ADD COLUMN akshare_cons_synced_at TIMESTAMP'))
 
 
+def _drop_legacy_news_table(conn) -> None:
+    conn.execute(text('DROP TABLE IF EXISTS news_items'))
+
+
 def _ensure_bigint_columns() -> None:
     with engine.begin() as conn:
         zsxq_group_id_type = _get_column_type(conn, 'zsxq_groups', 'group_id')
@@ -124,6 +128,7 @@ def _ensure_bigint_columns() -> None:
             _rebuild_research_items_with_bigint(conn)
 
         _ensure_sectors_akshare_sync_column(conn)
+        _drop_legacy_news_table(conn)
 
 
 def init_db() -> None:
