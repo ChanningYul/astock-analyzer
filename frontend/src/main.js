@@ -1,6 +1,10 @@
 import './style.css';
 
-const apiBase = (window.localStorage.getItem('apiBase') || 'http://127.0.0.1:8666').replace(/\/$/, '');
+const apiBase = (
+  window.localStorage.getItem('apiBase') ||
+  import.meta.env.VITE_API_BASE ||
+  'http://127.0.0.1:8000'
+).replace(/\/$/, '');
 const wsBase = apiBase.replace(/^http/i, (protocol) => (protocol.toLowerCase() === 'https' ? 'wss' : 'ws'));
 
 const state = {

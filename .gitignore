@@ -61,3 +61,6 @@ Thumbs.db
 
 node_modules/
 doc/
+
+# Frontend local dev overrides (Vite)
+frontend/.env.development.local
