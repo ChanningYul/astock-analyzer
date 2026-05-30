@@ -108,7 +108,7 @@ def _rebuild_research_items_with_bigint(conn) -> None:
     conn.execute(text('CREATE INDEX IF NOT EXISTS ix_research_items_published_at ON research_items(published_at)'))
 
 
-def _ensure_sectors_akshare_sync_column(conn) -> None:
+def _ensure_sectors_data_source_sync_column(conn) -> None:
     if _get_column_type(conn, 'sectors', 'akshare_cons_synced_at') is None:
         conn.execute(text('ALTER TABLE sectors ADD COLUMN akshare_cons_synced_at TIMESTAMP'))
 
@@ -127,7 +127,7 @@ def _ensure_bigint_columns() -> None:
         if research_group_id_type and str(research_group_id_type).upper() in {'INTEGER', 'INT', 'INT4', 'INT32'}:
             _rebuild_research_items_with_bigint(conn)
 
-        _ensure_sectors_akshare_sync_column(conn)
+        _ensure_sectors_data_source_sync_column(conn)
         _drop_legacy_news_table(conn)
 
 

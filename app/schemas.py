@@ -13,9 +13,13 @@ class SyncRequest(BaseModel):
     days: int = 7
     top_n: int = 50
     use_llm: bool = True
-    akshare_full_refresh: bool = Field(
+    tushare_full_refresh: bool = Field(
         default=False,
-        description='为 True 时忽略 AkShare 成分 TTL，对每个板块重新拉成分股（等价全量重建映射）',
+        description='兼容字段名：为 True 时忽略板块成分 TTL，对每个东方财富板块重新拉成分股（经 AKShare）',
+    )
+    akshare_full_refresh: bool | None = Field(
+        default=None,
+        description='为 True 时忽略板块成分 TTL；若设置则优先于 tushare_full_refresh',
     )
 
 

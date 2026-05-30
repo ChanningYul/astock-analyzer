@@ -1,11 +1,11 @@
-import './style.css';
-
-const apiBase = (
-  window.localStorage.getItem('apiBase') ||
-  import.meta.env.VITE_API_BASE ||
-  'http://127.0.0.1:8000'
-).replace(/\/$/, '');
-const wsBase = apiBase.replace(/^http/i, (protocol) => (protocol.toLowerCase() === 'https' ? 'wss' : 'ws'));
+import {
+  apiBase,
+  formatSyncStage,
+  formatTradeDate,
+  renderNav,
+  request,
+  wsBase,
+} from './shared.js';
 
 const state = {
   dashboard: null,
@@ -40,33 +40,8 @@ function fmtPct(value) {
   return `${number > 0 ? '+' : ''}${number.toFixed(2)}%`;
 }
 
-function formatTradeDate(dateStr) {
-  if (!dateStr) return '--';
-  const [year, month, day] = String(dateStr).split('-');
-  if (!year || !month || !day) return dateStr;
-  return `${year}年${month}月${day}日`;
-}
-
 function getTradeDateIndex() {
   return state.tradeDates.findIndex((item) => item === state.selectedTradeDate);
-}
-
-function formatSyncStage(stage) {
-  const labels = {
-    queued: '排队中',
-    starting: '准备启动',
-    stock_master: '同步股票基础信息',
-    market: '同步行情快照',
-    zsxq: '同步知识星球数据',
-    mapping: '重建板块映射',
-    loading_context: '准备分析上下文',
-    llm: '调用 LLM 分析',
-    persisting: '保存分析结果',
-    finalizing: '整理结果',
-    completed: '已完成',
-    failed: '失败',
-  };
-  return labels[stage] || stage || '';
 }
 
 function getDetailKey(code) {
@@ -103,18 +78,6 @@ function getAnalysisStatusMeta(item) {
     return { label: '已完成', className: 'stock-analysis-badge ready' };
   }
   return null;
-}
-
-async function request(path, options = {}) {
-  const response = await fetch(`${apiBase}${path}`, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
-  });
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(text || `HTTP ${response.status}`);
-  }
-  return response.json();
 }
 
 function applySyncTaskSnapshot(task) {
@@ -572,7 +535,8 @@ function renderSyncPanel(syncBusy, syncButtonText, syncStatusText, syncStatusCla
     <div class="sync-popover-mask" id="sync-mask">
       <div class="sync-popover panel" role="dialog" aria-modal="true">
         <div class="sync-popover-head">
-          <div class="section-title">同步</div>
+          <div class="section-title">全量同步</div>
+          <p class="list-hint">依次执行 K 线、知识星球、板块三类同步。如需单独触发，请前往<a href="#/data">数据管理</a>页。</p>
           <button class="icon-btn" id="sync-close" type="button" aria-label="关闭">×</button>
         </div>
         <div class="stats-row compact-stats-row">
@@ -630,7 +594,7 @@ function renderLoginBanner() {
 
 function render() {
   const syncBusy = state.syncStatus === 'pending' || state.syncStatus === 'running';
-  const syncButtonText = syncBusy ? '同步中...' : '立即同步';
+  const syncButtonText = syncBusy ? '同步中...' : '全量同步';
   const syncStatusText = state.syncError || state.syncMessage;
   const syncProgress = Math.max(0, Math.min(100, Number(state.syncProgress) || 0));
   const syncStageText = state.syncStage && state.syncStage !== 'idle'
@@ -646,6 +610,7 @@ function render() {
 
   app.innerHTML = `
     <main class="layout sketch-layout">
+      ${renderNav('stocks')}
       <section class="panel hero-panel sketch-hero">
         <div class="hero-copy">
           <div class="hero-title-row">
@@ -654,7 +619,8 @@ function render() {
           <p>围绕板块和交易日快速查看强势股票，并在行内展开异动解读。</p>
         </div>
         <div class="hero-actions">
-          <button class="icon-btn sync-entry-btn" id="sync-entry" type="button" aria-label="打开同步面板">⟳ 更新数据</button>
+          <button class="icon-btn sync-entry-btn" id="sync-entry" type="button" aria-label="打开同步面板">⟳ 全量同步</button>
+          <a class="icon-btn data-entry-btn" href="#/data">数据管理</a>
         </div>
       </section>
       ${renderLoginBanner()}
@@ -810,4 +776,16 @@ async function bootstrap() {
   render();
 }
 
-bootstrap();
+export async function initStocksPage() {
+  await bootstrap();
+}
+
+export function teardownStocksPage() {
+  closeSyncSocket();
+  stopQrPolling();
+  state.analysisSockets.forEach((socket) => {
+    socket.onclose = null;
+    socket.close();
+  });
+  state.analysisSockets.clear();
+}

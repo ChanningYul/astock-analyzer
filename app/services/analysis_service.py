@@ -5,10 +5,6 @@ from datetime import date, timedelta
 import hashlib
 import logging
 
-from app.akshare_request_patch import apply_akshare_request_patch
-
-apply_akshare_request_patch()
-
 import pandas as pd
 from sqlalchemy import delete, desc, func, select
 from sqlalchemy.orm import Session
@@ -112,7 +108,7 @@ class AnalysisService:
         return f'{sector_type}_{digest}'
 
     def _upsert_sector(self, name: str, sector_type: str, *, source: str, description: str = '') -> Sector:
-        # 同一事务内未 flush 的 Sector 不会被 SELECT 看到；AkShare 列表也可能含重复板块名。
+        # 同一事务内未 flush 的 Sector 不会被 SELECT 看到；上游板块列表也可能含重复板块名。
         cache = getattr(self, '_sector_sync_cache', None)
         sector: Sector | None = None
         if cache is not None:
@@ -185,14 +181,14 @@ class AnalysisService:
         return out
 
     @staticmethod
-    def _akshare_sector_ttl(ttl_hours: float | None) -> timedelta:
+    def _board_sector_ttl(ttl_hours: float | None) -> timedelta:
         hours = settings.akshare_sector_ttl_hours if ttl_hours is None else ttl_hours
         if hours <= 0:
             return timedelta(0)
         return timedelta(hours=hours)
 
     @staticmethod
-    def _should_refresh_akshare_board(sector: Sector, *, force_full: bool, ttl: timedelta) -> bool:
+    def _should_refresh_board_sector(sector: Sector, *, force_full: bool, ttl: timedelta) -> bool:
         if force_full:
             return True
         if sector.akshare_cons_synced_at is None:
@@ -201,7 +197,7 @@ class AnalysisService:
             return True
         return utc_now() - sector.akshare_cons_synced_at > ttl
 
-    def _count_akshare_members(self, sector_id: str, source: str) -> int:
+    def _count_sector_members_for_source(self, sector_id: str, source: str) -> int:
         n = self.session.scalar(
             select(func.count())
             .select_from(StockSector)
@@ -209,8 +205,8 @@ class AnalysisService:
         )
         return int(n or 0)
 
-    def _delete_stale_akshare_board_mappings(self, source: str, keep_names: set[str]) -> int:
-        """东财下线的板块：删除本地该 source 下对应映射。"""
+    def _delete_stale_board_mappings(self, source: str, keep_names: set[str]) -> int:
+        """上游下线的板块：删除本地该 source 下对应映射。"""
         rows = self.session.execute(
             select(Sector.sector_id, Sector.name)
             .join(StockSector, StockSector.sector_id == Sector.sector_id)
@@ -286,7 +282,7 @@ class AnalysisService:
             if sector_type == 'industry' and board_name:
                 profile.industry = board_name
 
-        rationale = f'AkShare {sector_type}板块成分股'
+        rationale = f'{sector_type}板块成分股'
         mapping_rows = [
             {
                 'mapping_id': make_id('sector'),
@@ -308,14 +304,14 @@ class AnalysisService:
         logger.info('板块成分股同步完成: type=%s board=%s members=%s', sector_type, board_name, inserted)
         return 1, inserted
 
-    def sync_akshare_sector_mappings(
+    def sync_board_sector_mappings(
         self,
         *,
         force_full: bool = False,
         ttl_hours: float | None = None,
     ) -> dict:
-        logger.info('开始同步 AkShare 板块映射 force_full=%s', force_full)
-        ttl = self._akshare_sector_ttl(ttl_hours)
+        logger.info('开始同步板块映射 force_full=%s', force_full)
+        ttl = self._board_sector_ttl(ttl_hours)
 
         stats = {
             'industry_sectors': 0,
@@ -351,7 +347,7 @@ class AnalysisService:
                     concept_pct_by_name = self._concept_board_pct_map(board_df)
                 logger.info('板块列表获取完成: type=%s count=%s', sector_type, len(board_names))
 
-                stale_removed = self._delete_stale_akshare_board_mappings(source, keep)
+                stale_removed = self._delete_stale_board_mappings(source, keep)
                 stats['stale_mapping_rows_removed'] += stale_removed
 
                 for board_name in board_names:
@@ -362,12 +358,12 @@ class AnalysisService:
                             board_name,
                             sector_type,
                             source=source,
-                            description=f'AkShare同步{sector_type}板块 {board_name}',
+                            description=f'同步{sector_type}板块 {board_name}',
                         )
-                        if not self._should_refresh_akshare_board(sector, force_full=force_full, ttl=ttl):
+                        if not self._should_refresh_board_sector(sector, force_full=force_full, ttl=ttl):
                             stats['skipped_boards'] += 1
                             if sector_type == 'concept':
-                                concept_size_by_name[board_name] = self._count_akshare_members(sector.sector_id, source)
+                                concept_size_by_name[board_name] = self._count_sector_members_for_source(sector.sector_id, source)
                             continue
 
                         sector_count, mapping_count = self._sync_single_sector_board(
@@ -384,28 +380,28 @@ class AnalysisService:
                             concept_size_by_name[board_name] = mapping_count
                     except Exception:
                         stats['failed_boards'] += 1
-                        logger.exception('AkShare 板块同步失败: type=%s board=%s', sector_type, board_name)
+                        logger.exception('AKShare 板块同步失败: type=%s board=%s', sector_type, board_name)
 
             self.session.flush()
-            self._mark_akshare_concept_primary(
+            self._mark_board_concept_primary(
                 concept_pct_by_name=concept_pct_by_name,
                 concept_size_by_name=concept_size_by_name,
             )
-            self._mark_akshare_industry_primary()
-            logger.info('AkShare 板块映射同步完成: %s', stats)
+            self._mark_board_industry_primary()
+            logger.info('AKShare 板块映射同步完成: %s', stats)
             return stats
         finally:
             del self._sector_sync_cache
             del self._stock_profile_sync_cache
 
-    def _mark_akshare_concept_primary(
+    def _mark_board_concept_primary(
         self,
         *,
         concept_pct_by_name: dict[str, float],
         concept_size_by_name: dict[str, int],
         gainer_limit: int = 120,
     ) -> None:
-        """在 AkShare 多概念并存时选定主概念：涨幅榜交集 > 板块涨跌幅 > 成分股数量 > 名称稳定排序。"""
+        """在 AKShare 多概念并存时选定主概念：涨幅榜交集 > 板块涨跌幅 > 成分股数量 > 名称稳定排序。"""
         sector_members: dict[str, set[str]] = defaultdict(set)
         rows = self.session.execute(
             select(StockSector.stock_code, StockSector.sector_id).where(StockSector.source == 'akshare_concept')
@@ -456,8 +452,8 @@ class AnalysisService:
             for m, _ in ordered[1:]:
                 m.is_primary = False
 
-    def _mark_akshare_industry_primary(self) -> None:
-        """每只票至多一个 AkShare 行业主映射（按板块名称序稳定选取）。"""
+    def _mark_board_industry_primary(self) -> None:
+        """每只票至多一个 AKShare 行业主映射（按板块名称序稳定选取）。"""
         mappings = self.session.execute(
             select(StockSector, Sector)
             .join(Sector, Sector.sector_id == StockSector.sector_id)
@@ -472,20 +468,28 @@ class AnalysisService:
             else:
                 mapping.is_primary = False
 
-    def rebuild_sector_mappings(self, days: int = 14, *, akshare_full_refresh: bool = False) -> dict:
-        logger.info('开始重建板块映射: days=%s akshare_full_refresh=%s', days, akshare_full_refresh)
+    def rebuild_sector_mappings(
+        self,
+        days: int = 14,
+        *,
+        tushare_full_refresh: bool = False,
+        akshare_full_refresh: bool | None = None,
+    ) -> dict:
+        if akshare_full_refresh is not None:
+            tushare_full_refresh = akshare_full_refresh
+        logger.info('开始重建板块映射: days=%s board_full_refresh=%s', days, tushare_full_refresh)
         self.ensure_sector_catalog()
-        akshare_result = self.sync_akshare_sector_mappings(force_full=akshare_full_refresh)
+        board_sync = self.sync_board_sector_mappings(force_full=tushare_full_refresh)
         profiles = self.session.execute(select(StockProfile)).scalars().all()
         if not profiles:
             logger.info('重建板块映射结束: 无股票基础信息')
             self.session.commit()
-            return {'count': 0, 'akshare': akshare_result}
+            return {'count': 0, 'boards': board_sync}
         stock_df = pd.DataFrame([{'code': item.code, 'name': item.name} for item in profiles if item.name])
         if stock_df.empty:
             logger.info('重建板块映射结束: 可用股票名称为空')
             self.session.commit()
-            return {'count': 0, 'akshare': akshare_result}
+            return {'count': 0, 'boards': board_sync}
 
         cutoff = utc_now() - timedelta(days=days)
         items = self.session.execute(
@@ -494,7 +498,7 @@ class AnalysisService:
         if not items:
             logger.info('重建板块映射结束: 最近 %s 天无投研数据', days)
             self.session.commit()
-            return {'count': 0, 'akshare': akshare_result}
+            return {'count': 0, 'boards': board_sync}
         weights = {item.group_id: item.weight for item in self.session.execute(select(ZsxqGroup)).scalars().all()}
         topics = [{'text': item.content, 'weight': weights.get(item.group_id, 1)} for item in items if item.content]
         logger.info('板块映射输入统计: profiles=%s topics=%s weighted_groups=%s', len(stock_df), len(topics), len(weights))
@@ -538,7 +542,7 @@ class AnalysisService:
             mapping.is_primary = bool(best and best[0] == mapping.sector_id)
         self.session.commit()
         logger.info('重建板块映射完成: inserts=%s sectors=%s', inserts, len(results))
-        return {'count': inserts, 'sectors': len(results), 'akshare': akshare_result}
+        return {'count': inserts, 'sectors': len(results), 'boards': board_sync}
 
     def _research_map(self, days: int = 7) -> dict[str, list[dict]]:
         cutoff = utc_now() - timedelta(days=days)
@@ -565,8 +569,10 @@ class AnalysisService:
         ).all()
         priority_map = {
             ('topic_classifier', 'concept'): 300,
-            ('akshare_concept', 'concept'): 200,
-            ('akshare_industry', 'industry'): 100,
+            ('akshare_concept', 'concept'): 210,
+            ('tushare_concept', 'concept'): 200,
+            ('akshare_industry', 'industry'): 110,
+            ('tushare_industry', 'industry'): 100,
         }
         primary_sector_ranked: dict[str, tuple[str, int]] = {}
         for code, name, source, relation_type in rows:

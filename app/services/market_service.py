@@ -3,18 +3,13 @@ from __future__ import annotations
 from datetime import date, datetime
 import logging
 
-from app.akshare_request_patch import apply_akshare_request_patch
-
-apply_akshare_request_patch()
-
-import akshare as ak
 import pandas as pd
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models import MarketBar, ResearchItem, Sector, StockAnalysis, StockProfile, StockSector
 from app.services.common import make_id, parse_datetime, split_codes
-from fetchers.akshare_fetcher import get_stock_list
+from fetchers.akshare_fetcher import get_daily_snapshot, get_stock_list, get_stock_profile
 
 
 logger = logging.getLogger(__name__)
@@ -112,26 +107,29 @@ class MarketService:
 
     def sync_market_snapshot(self, limit: int = 200) -> dict:
         logger.info('开始同步行情快照: limit=%s', limit)
-        raw = ak.stock_zh_a_spot()
+        raw = get_daily_snapshot(limit=limit)
         if raw is None or raw.empty:
             logger.warning('行情快照为空，跳过写入')
             return {'count': 0, 'trade_date': str(date.today())}
         raw = raw.copy()
-        raw['pct_change'] = pd.to_numeric(raw.get('涨跌幅'), errors='coerce')
-        raw['latest_price'] = pd.to_numeric(raw.get('最新价'), errors='coerce')
-        raw['open_price'] = pd.to_numeric(raw.get('今开'), errors='coerce')
-        raw['high_price'] = pd.to_numeric(raw.get('最高'), errors='coerce')
-        raw['low_price'] = pd.to_numeric(raw.get('最低'), errors='coerce')
-        raw['volume'] = pd.to_numeric(raw.get('成交量'), errors='coerce')
-        raw['amount'] = pd.to_numeric(raw.get('成交额'), errors='coerce')
-        raw['code'] = raw['代码'].apply(self._normalize_code)
-        raw['name'] = raw['名称'].astype(str)
-        if '所属行业' in raw.columns:
-            raw['industry'] = raw['所属行业'].fillna('').astype(str)
-        else:
-            raw['industry'] = ''
+        raw['pct_change'] = pd.to_numeric(raw.get('pct_change'), errors='coerce')
+        raw['latest_price'] = pd.to_numeric(raw.get('latest_price'), errors='coerce')
+        raw['open_price'] = pd.to_numeric(raw.get('open_price'), errors='coerce')
+        raw['high_price'] = pd.to_numeric(raw.get('high_price'), errors='coerce')
+        raw['low_price'] = pd.to_numeric(raw.get('low_price'), errors='coerce')
+        raw['volume'] = pd.to_numeric(raw.get('volume'), errors='coerce')
+        raw['amount'] = pd.to_numeric(raw.get('amount'), errors='coerce')
+        raw['code'] = raw['code'].apply(self._normalize_code)
+        raw['name'] = raw['name'].fillna('').astype(str)
+        raw['industry'] = raw.get('industry', '').fillna('').astype(str)
 
-        trade_date = date.today()
+        trade_date_value = raw['trade_date'].dropna().iloc[0] if 'trade_date' in raw.columns and raw['trade_date'].notna().any() else date.today()
+        if isinstance(trade_date_value, datetime):
+            trade_date = trade_date_value.date()
+        elif hasattr(trade_date_value, 'date'):
+            trade_date = trade_date_value.date()
+        else:
+            trade_date = parse_datetime(str(trade_date_value)).date()
         rows = raw.dropna(subset=['pct_change', 'code']).sort_values('pct_change', ascending=False)
         rows = rows.drop_duplicates(subset=['code'], keep='first').head(limit)
         profile_cache: dict[str, StockProfile] = {}
@@ -155,6 +153,7 @@ class MarketService:
             bar.amount = self._to_float(row.get('amount'))
             bar.pct_change = self._to_float(row.get('pct_change'))
             bar.rank_no = rank_no
+            bar.source = 'akshare'
             count += 1
 
         self.session.commit()
@@ -166,16 +165,15 @@ class MarketService:
         profile = self._get_or_create_stock_profile(code)
 
         try:
-            info = ak.stock_individual_info_em(symbol=code)
+            info = get_stock_profile(code)
         except Exception:
             self.session.commit()
             return {'code': code, 'name': profile.name, 'industry': profile.industry}
 
-        if info is not None and not info.empty and len(info.columns) >= 2:
-            mapping = dict(zip(info.iloc[:, 0].astype(str), info.iloc[:, 1].astype(str)))
-            profile.name = mapping.get('股票简称', profile.name)
-            profile.industry = mapping.get('行业', profile.industry)
-            profile.intro = mapping.get('主营业务', profile.intro)
+        if info:
+            profile.name = info.get('name') or profile.name
+            profile.industry = info.get('industry') or profile.industry
+            profile.intro = info.get('intro') or profile.intro
         self.session.commit()
         return {'code': code, 'name': profile.name, 'industry': profile.industry}
 
@@ -197,8 +195,10 @@ class MarketService:
         result: dict[str, tuple[str, int]] = {}
         priority_map = {
             ('topic_classifier', 'concept'): 300,
-            ('akshare_concept', 'concept'): 200,
-            ('akshare_industry', 'industry'): 100,
+            ('akshare_concept', 'concept'): 210,
+            ('tushare_concept', 'concept'): 200,
+            ('akshare_industry', 'industry'): 110,
+            ('tushare_industry', 'industry'): 100,
         }
         for code, name, source, relation_type, _ in rows:
             priority = priority_map.get((source, relation_type), 0)
@@ -206,6 +206,38 @@ class MarketService:
             if current is None or priority > current[1]:
                 result[code] = (name, priority)
         return {code: value[0] for code, value in result.items()}
+
+    def search_profiles(self, raw_query: str, *, limit: int = 30) -> list[dict]:
+        text = str(raw_query or '').strip()
+        if not text or len(text) > 64:
+            return []
+        cap = max(1, min(int(limit), 80))
+        # 剔除 LIKE 通配字符，防止用户输入破坏模式
+        safe = ''.join(ch for ch in text if ch not in ('%', '_', '\\'))
+        if not safe.strip():
+            return []
+        needle = safe.strip().lower()
+
+        clauses = [
+            func.lower(StockProfile.name).like(f'%{needle}%'),
+            StockProfile.code.like(f'%{needle}%'),
+        ]
+        digits_only = ''.join(ch for ch in text if ch.isdigit())
+        if digits_only:
+            code_norm = self._normalize_code(digits_only)
+            clauses.append(StockProfile.code == code_norm)
+            if len(code_norm) <= 8:
+                clauses.append(StockProfile.code.like(f'%{code_norm}%'))
+
+        stmt = (
+            select(StockProfile.code, StockProfile.name)
+            .where(or_(*clauses))
+            .order_by(StockProfile.code)
+            .limit(cap)
+        )
+        rows = self.session.execute(stmt).all()
+        out = [{'code': r[0], 'name': r[1]} for r in rows]
+        return out
 
     def list_ranked_stocks(self, trade_date: str | None = None, sector: str | None = None, limit: int = 100) -> list[dict]:
         target_date = parse_datetime(trade_date).date() if trade_date else self.get_latest_trade_date()

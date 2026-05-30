@@ -47,8 +47,10 @@ class Settings:
     llm_api_url: str = os.environ.get('LLM_API_URL', 'https://open.bigmodel.cn/api/paas/v4/chat/completions')
     llm_model_name: str = os.environ.get('LLM_MODEL_NAME', 'glm-5.1')
     zhipu_api_key: str = os.environ.get('ZHIPU_API_KEY', '')
-    # AkShare 板块成分股增量同步：超过该间隔才重新拉取成分（小时）。<=0 表示每次都拉全量成分。
-    akshare_sector_ttl_hours: float = float(os.environ.get('ASTOCK_AKSHARE_SECTOR_TTL_HOURS', '24'))
+    # AKShare 东方财富板块成分股增量同步：超过该间隔才重新拉取成分（小时）。<=0 表示每次都拉全量成分。
+    akshare_sector_ttl_hours: float = float(
+        os.environ.get('ASTOCK_AKSHARE_SECTOR_TTL_HOURS', os.environ.get('ASTOCK_TUSHARE_SECTOR_TTL_HOURS', '24'))
+    )
 
     @property
     def database_url(self) -> str:

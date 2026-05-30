@@ -1,6 +1,6 @@
 """A股异动解读 MVP - 主入口
 
-从 AKShare 获取涨幅榜，从知识星球数据库提取话题，
+从 AKShare（东方财富免费接口）获取涨幅榜，从知识星球数据库提取话题，
 交叉分析话题中提及的股票与市场异动的关联。
 输出统一为 Markdown 格式，同时打印终端和保存到本地文件。
 """
@@ -33,7 +33,7 @@ def _load_env_file(env_path: Path) -> None:
 # 加载 .env（优先使用项目根目录的 .env）
 _load_env_file(Path(__file__).parent / ".env")
 
-from fetchers.akshare_fetcher import get_top_gainers, get_stock_list
+from fetchers.akshare_fetcher import get_stock_list, get_top_gainers
 from extractors.stock_extractor import extract_stock_codes
 from storage.database import get_weighted_topics, get_posts_by_stock
 from interpreters.llm_interpreter import stock_interpret

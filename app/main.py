@@ -17,12 +17,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal, get_db, init_db
-from app.models import AuthSession, MarketBar, ResearchItem, Sector, StockAnalysis, ZsxqGroup
+from app.models import AuthSession, MarketBar, ResearchItem, Sector, StockAnalysis, StockProfile, StockSector, ZsxqGroup
 from app.schemas import GroupConfigRequest, SyncRequest, TokenUpdateRequest
 from app.services.common import parse_datetime
 from app.services.analysis_service import AnalysisService
 from app.services.market_service import MarketService
+from app.services.research_feed_service import daily_meta_payload, daily_posts_payload, parse_calendar_date, sh_today
 from app.services.zsxq_service import ZsxqService
+from app.sync_tasks import DataSyncTaskManager
 
 
 logger = logging.getLogger(__name__)
@@ -36,175 +38,6 @@ app.add_middleware(
     allow_methods=['*'],
     allow_headers=['*'],
 )
-
-
-class SyncTaskManager:
-    def __init__(self) -> None:
-        self.tasks: dict[str, dict] = {}
-        self.connections: dict[str, set[WebSocket]] = {}
-        self.lock = asyncio.Lock()
-        self.active_task_id: str | None = None
-
-    def is_active(self, task: dict | None) -> bool:
-        if task is None:
-            return False
-        return task.get('status') in {'pending', 'running'}
-
-    def get_active_task(self) -> dict | None:
-        if not self.active_task_id:
-            return None
-        task = self.tasks.get(self.active_task_id)
-        if self.is_active(task):
-            return task
-        return None
-
-    async def create(self, payload: SyncRequest) -> tuple[dict, bool]:
-        async with self.lock:
-            active_task = self.get_active_task()
-            if active_task is not None:
-                logger.info('复用进行中的同步任务: task_id=%s status=%s', active_task['task_id'], active_task['status'])
-                return active_task, True
-
-            task_id = f'sync_{uuid4().hex}'
-            task = {
-                'task_id': task_id,
-                'status': 'pending',
-                'stage': 'queued',
-                'progress': 0,
-                'message': '同步任务已创建，等待执行。',
-                'payload': payload.model_dump(),
-                'result': None,
-                'error': None,
-            }
-            self.tasks[task_id] = task
-            self.active_task_id = task_id
-            logger.info('创建同步任务: task_id=%s payload=%s', task_id, payload.model_dump())
-            asyncio.create_task(self.run(task_id, payload.model_dump()))
-            return task, False
-
-    def get(self, task_id: str) -> dict | None:
-        return self.tasks.get(task_id)
-
-    async def connect(self, task_id: str, websocket: WebSocket) -> bool:
-        task = self.get(task_id)
-        if task is None:
-            return False
-        await websocket.accept()
-        self.connections.setdefault(task_id, set()).add(websocket)
-        logger.info('WebSocket 已连接: task_id=%s connections=%s', task_id, len(self.connections.get(task_id, set())))
-        await websocket.send_json(task)
-        return True
-
-    async def disconnect(self, task_id: str, websocket: WebSocket) -> None:
-        sockets = self.connections.get(task_id)
-        if not sockets:
-            return
-        sockets.discard(websocket)
-        logger.info('WebSocket 已断开: task_id=%s remaining=%s', task_id, len(sockets))
-        if not sockets:
-            self.connections.pop(task_id, None)
-
-    async def publish(self, task_id: str) -> None:
-        task = self.get(task_id)
-        if task is None:
-            return
-        sockets = list(self.connections.get(task_id, set()))
-        stale: list[WebSocket] = []
-        for websocket in sockets:
-            try:
-                await websocket.send_json(task)
-            except Exception:
-                stale.append(websocket)
-        for websocket in stale:
-            await self.disconnect(task_id, websocket)
-
-    async def clear_active_task(self, task_id: str) -> None:
-        async with self.lock:
-            if self.active_task_id == task_id:
-                self.active_task_id = None
-
-    async def set_state(
-        self,
-        task_id: str,
-        *,
-        status: str,
-        stage: str | None = None,
-        progress: int | None = None,
-        message: str | None = None,
-        result: dict | None = None,
-        error: str | None = None,
-    ) -> None:
-        task = self.get(task_id)
-        if task is None:
-            return
-        task['status'] = status
-        if stage is not None:
-            task['stage'] = stage
-        if progress is not None:
-            task['progress'] = progress
-        if message is not None:
-            task['message'] = message
-        task['result'] = result
-        task['error'] = error
-        logger.info(
-            '同步任务状态更新: task_id=%s status=%s stage=%s progress=%s message=%s error=%s',
-            task_id,
-            task['status'],
-            task.get('stage'),
-            task.get('progress'),
-            task.get('message'),
-            task.get('error'),
-        )
-        await self.publish(task_id)
-        if status in {'completed', 'failed'}:
-            await self.clear_active_task(task_id)
-
-    async def run(self, task_id: str, payload: dict) -> None:
-        loop = asyncio.get_running_loop()
-        started_at = time.time()
-
-        def report_progress(stage: str, progress: int, message: str) -> None:
-            asyncio.run_coroutine_threadsafe(
-                self.set_state(
-                    task_id,
-                    status='running',
-                    stage=stage,
-                    progress=progress,
-                    message=message,
-                ),
-                loop,
-            )
-
-        await self.set_state(
-            task_id,
-            status='running',
-            stage='starting',
-            progress=5,
-            message='开始执行同步任务...',
-            error=None,
-        )
-        try:
-            result = await asyncio.to_thread(execute_sync_all, payload, report_progress)
-        except Exception as exc:
-            logger.exception('同步任务执行失败: task_id=%s', task_id)
-            await self.set_state(
-                task_id,
-                status='failed',
-                stage='failed',
-                message='同步失败。',
-                error=str(exc),
-            )
-            return
-        logger.info('同步任务执行完成: task_id=%s elapsed=%.2fs', task_id, time.time() - started_at)
-        await self.set_state(
-            task_id,
-            status='completed',
-            stage='completed',
-            progress=100,
-            message='同步完成。',
-            result=result,
-            error=None,
-        )
 
 
 class StockAnalysisTaskManager:
@@ -415,52 +248,21 @@ class StockAnalysisTaskManager:
         )
 
 
-def execute_sync_all(payload: dict, report_progress) -> dict:
-    db = SessionLocal()
-    try:
-        logger.info('开始执行全量同步: payload=%s', payload)
-        market_service = MarketService(db)
-        zsxq_service = ZsxqService(db)
-        analysis_service = AnalysisService(db)
-
-        report_progress('stock_master', 15, '正在同步股票基础信息...')
-        logger.info('步骤开始: stock_master')
-        stock_master = market_service.sync_stock_master()
-        logger.info('步骤完成: stock_master result=%s', stock_master)
-
-        report_progress('market', 35, '正在同步行情快照...')
-        logger.info('步骤开始: market')
-        market = market_service.sync_market_snapshot(limit=max(int(payload.get('top_n', 50)), 200))
-        logger.info('步骤完成: market result=%s', market)
-
-        report_progress('zsxq', 55, '正在同步知识星球数据...')
-        logger.info('步骤开始: zsxq')
-        zsxq = zsxq_service.sync_topics(days=int(payload.get('days', 7)))
-        logger.info('步骤完成: zsxq result=%s', zsxq)
-
-        report_progress('mapping', 75, '正在重建板块映射...')
-        logger.info('步骤开始: mapping')
-        mapping = analysis_service.rebuild_sector_mappings(
-            days=max(int(payload.get('days', 7)), 7),
-            akshare_full_refresh=bool(payload.get('akshare_full_refresh', False)),
-        )
-        logger.info('步骤完成: mapping result=%s', mapping)
-
-        report_progress('finalizing', 95, '正在整理同步结果...')
-        logger.info('步骤开始: finalizing')
-        return {
-            'ok': True,
-            'stock_master': stock_master,
-            'market': market,
-            'zsxq': zsxq,
-            'mapping': mapping,
-        }
-    finally:
-        db.close()
-
-
-sync_task_manager = SyncTaskManager()
+data_sync_manager = DataSyncTaskManager()
 analysis_task_manager = StockAnalysisTaskManager()
+
+
+def _sync_task_response(task: dict, reused: bool) -> dict:
+    return {
+        'ok': True,
+        'task_id': task['task_id'],
+        'sync_type': task.get('sync_type'),
+        'status': task['status'],
+        'stage': task['stage'],
+        'progress': task['progress'],
+        'message': '已有同步任务在执行，已接入当前任务。' if reused else task['message'],
+        'reused': reused,
+    }
 
 
 def execute_stock_analysis_task(payload: dict, report_progress) -> dict:
@@ -682,16 +484,75 @@ def save_groups(payload: GroupConfigRequest, db: Session = Depends(get_db)) -> d
     return {'items': items}
 
 
+@app.get('/api/data/sources')
+def data_sources(db: Session = Depends(get_db)) -> dict:
+    market_service = MarketService(db)
+    zsxq_service = ZsxqService(db)
+    latest_trade_date = market_service.get_latest_trade_date()
+    akshare_mappings = db.execute(
+        select(func.count(StockSector.mapping_id)).where(
+            StockSector.source.in_(('akshare_industry', 'akshare_concept'))
+        )
+    ).scalar() or 0
+    classifier_mappings = db.execute(
+        select(func.count(StockSector.mapping_id)).where(StockSector.source == 'topic_classifier')
+    ).scalar() or 0
+    return {
+        'sources': [
+            {
+                'id': 'market',
+                'name': '当日K线',
+                'description': '同步股票列表与当日行情快照（新浪优先，失败回退东财）。',
+                'stats': {
+                    'stock_profiles': db.execute(select(func.count(StockProfile.code))).scalar() or 0,
+                    'market_bars': db.execute(select(func.count(MarketBar.bar_id))).scalar() or 0,
+                    'latest_trade_date': latest_trade_date.isoformat() if latest_trade_date else None,
+                },
+                'task': data_sync_manager.get_task_snapshot('market'),
+            },
+            {
+                'id': 'sectors',
+                'name': '板块数据',
+                'description': '同步行业/概念板块成分（新浪优先，失败回退东财），并根据近期投研重建话题板块映射。',
+                'stats': {
+                    'sectors': db.execute(select(func.count(Sector.sector_id))).scalar() or 0,
+                    'akshare_mappings': akshare_mappings,
+                    'classifier_mappings': classifier_mappings,
+                    'total_mappings': akshare_mappings + classifier_mappings,
+                },
+                'task': data_sync_manager.get_task_snapshot('sectors'),
+            },
+            {
+                'id': 'zsxq',
+                'name': '知识星球',
+                'description': '从知识星球 API 拉取已启用分组的话题，失败时回退旧 SQLite 导入。',
+                'stats': {
+                    'research_items': db.execute(select(func.count(ResearchItem.item_id))).scalar() or 0,
+                    'groups': db.execute(select(func.count(ZsxqGroup.group_id))).scalar() or 0,
+                },
+                'task': data_sync_manager.get_task_snapshot('zsxq'),
+            },
+        ],
+        'auth': zsxq_service.get_status(),
+    }
+
+
 @app.post('/api/sync/market')
-def sync_market(payload: SyncRequest, db: Session = Depends(get_db)) -> dict:
-    service = MarketService(db)
-    service.sync_stock_master()
-    return {'ok': True, 'market': service.sync_market_snapshot(limit=max(payload.top_n, 200))}
+async def sync_market(payload: SyncRequest) -> dict:
+    task, reused = await data_sync_manager.create('market', payload.model_dump())
+    return _sync_task_response(task, reused)
+
+
+@app.post('/api/sync/sectors')
+async def sync_sectors(payload: SyncRequest) -> dict:
+    task, reused = await data_sync_manager.create('sectors', payload.model_dump())
+    return _sync_task_response(task, reused)
 
 
 @app.post('/api/sync/zsxq')
-def sync_zsxq(payload: SyncRequest, db: Session = Depends(get_db)) -> dict:
-    return {'ok': True, 'zsxq': ZsxqService(db).sync_topics(days=payload.days)}
+async def sync_zsxq(payload: SyncRequest) -> dict:
+    task, reused = await data_sync_manager.create('zsxq', payload.model_dump())
+    return _sync_task_response(task, reused)
 
 
 @app.post('/api/sync/analysis')
@@ -699,7 +560,9 @@ def sync_analysis(payload: SyncRequest, db: Session = Depends(get_db)) -> dict:
     service = AnalysisService(db)
     mapping = service.rebuild_sector_mappings(
         days=max(payload.days, 7),
-        akshare_full_refresh=payload.akshare_full_refresh,
+        tushare_full_refresh=payload.tushare_full_refresh
+        if payload.akshare_full_refresh is None
+        else payload.akshare_full_refresh,
     )
     analysis = service.run_analysis(days=payload.days, top_n=payload.top_n, use_llm=payload.use_llm)
     return {'ok': True, 'mapping': mapping, 'analysis': analysis}
@@ -707,29 +570,22 @@ def sync_analysis(payload: SyncRequest, db: Session = Depends(get_db)) -> dict:
 
 @app.post('/api/sync/all')
 async def sync_all(payload: SyncRequest) -> dict:
-    task, reused = await sync_task_manager.create(payload)
-    return {
-        'ok': True,
-        'task_id': task['task_id'],
-        'status': task['status'],
-        'stage': task['stage'],
-        'progress': task['progress'],
-        'message': '已有同步任务在执行，已接入当前任务。' if reused else task['message'],
-        'reused': reused,
-    }
+    task, reused = await data_sync_manager.create('all', payload.model_dump())
+    return _sync_task_response(task, reused)
 
 
 @app.get('/api/sync/current')
-def current_sync_task() -> dict:
+def current_sync_task(sync_type: str | None = Query(default=None)) -> dict:
+    target_type = sync_type or 'all'
     return {
         'ok': True,
-        'task': sync_task_manager.get_active_task(),
+        'task': data_sync_manager.get_active_task(target_type),
     }
 
 
 @app.websocket('/ws/sync/{task_id}')
 async def sync_all_ws(websocket: WebSocket, task_id: str) -> None:
-    connected = await sync_task_manager.connect(task_id, websocket)
+    connected = await data_sync_manager.connect(task_id, websocket)
     if not connected:
         await websocket.close(code=4404, reason='task_not_found')
         return
@@ -739,7 +595,7 @@ async def sync_all_ws(websocket: WebSocket, task_id: str) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        await sync_task_manager.disconnect(task_id, websocket)
+        await data_sync_manager.disconnect(task_id, websocket)
         with contextlib.suppress(Exception):
             await websocket.close()
 
@@ -759,6 +615,29 @@ async def stock_analysis_ws(websocket: WebSocket, task_id: str) -> None:
         await analysis_task_manager.disconnect(task_id, websocket)
         with contextlib.suppress(Exception):
             await websocket.close()
+
+
+@app.get('/api/research/daily-meta')
+def research_daily_meta(date: str | None = Query(default=None), db: Session = Depends(get_db)) -> dict:
+    cal = parse_calendar_date(date) or sh_today()
+    return daily_meta_payload(db, cal=cal)
+
+
+@app.get('/api/research/daily-posts')
+def research_daily_posts(
+    date: str | None = Query(default=None),
+    group_by: str = Query(..., description='sector 或 stock'),
+    key: str = Query(..., description='板块 sector_id（与列表项 key 一致）或股票代码'),
+    db: Session = Depends(get_db),
+) -> dict:
+    cal = parse_calendar_date(date) or sh_today()
+    normalized = group_by.strip().lower()
+    if normalized not in ('sector', 'stock'):
+        raise HTTPException(status_code=400, detail='group_by 仅支持 sector 或 stock')
+    bucket_key = key.strip()
+    if not bucket_key:
+        raise HTTPException(status_code=400, detail='缺少 key 参数')
+    return daily_posts_payload(db, cal=cal, group_by=normalized, bucket_key=bucket_key)
 
 
 @app.get('/api/trade-dates')
@@ -791,6 +670,15 @@ def list_stocks(
 ) -> dict:
     items = MarketService(db).list_ranked_stocks(trade_date=trade_date, sector=sector, limit=limit)
     return {'items': items}
+
+
+@app.get('/api/stocks/search')
+def search_stocks(
+    q: str = Query(min_length=1, max_length=64),
+    limit: int = Query(default=30, ge=1, le=80),
+    db: Session = Depends(get_db),
+) -> dict:
+    return {'items': MarketService(db).search_profiles(q, limit=limit)}
 
 
 @app.get('/api/stocks/{code}')

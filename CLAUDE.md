@@ -13,6 +13,7 @@ app/                         # Web 后端主目录
 ├── database.py              # SQLAlchemy + DuckDB 连接与 Session 管理
 ├── models.py                # 核心数据表模型
 ├── schemas.py               # API 请求/响应 schema
+├── sync_tasks.py            # 异步同步任务（K线 / 板块 / 知识星球 / 全量）
 └── services/                # 业务服务层
     ├── market_service.py    # A股行情同步、股票列表、个股详情
     ├── zsxq_service.py      # 知识星球登录、分组配置、话题同步
@@ -22,9 +23,13 @@ app/                         # Web 后端主目录
 frontend/                    # Vite 前端
 ├── index.html               # 单页入口
 ├── package.json             # 前端脚本
-├── vite.config.js           # Vite 配置
+├── vite.config.js           # Vite 配置（含 /api、/ws 代理）
 └── src/
-    ├── main.js              # 页面渲染、状态管理、API 调用
+    ├── app.js               # 路由入口（#/ 知识星球当日流，#/stocks 股票看板，#/data 数据管理）
+    ├── research-feed.js     # 知识星球按日 + 板块/个股分类
+    ├── stocks.js            # 股票看板页
+    ├── data-sources.js      # 数据管理页
+    ├── shared.js            # API 与公共 UI
     └── style.css            # 样式
 
 scripts/
@@ -35,7 +40,7 @@ scripts/
 
 ```
 main.py                      # 原命令行分析入口
-fetchers/                    # AKShare 行情抓取
+fetchers/                    # AKShare（东方财富）行情与股票列表
 extractors/                  # 股票代码/名称提取
 storage/                     # 旧知识星球 SQLite 读取
 interpreters/                # LLM 解读
@@ -57,6 +62,7 @@ vendor/zsxq-collector/       # 归档的 Go 采集器与 SQLite schema 参考
 6. 分组配置从硬编码目标星球，升级为数据库持久化管理 `zsxq_groups`。
 7. 新增分析结果持久化表，前后端可直接查询历史分析、板块映射和个股详情。
 8. `requirements.txt` 已新增 `fastapi`、`uvicorn`、`sqlalchemy`、`duckdb`、`duckdb-engine`、`pydantic`、`qrcode` 等 Web 化依赖。
+9. A 股行情与东方财富行业/概念板块数据默认通过 **AKShare** 拉取，无需 Tushare Token；板块增量 TTL 由 `ASTOCK_AKSHARE_SECTOR_TTL_HOURS`（及兼容项 `ASTOCK_TUSHARE_SECTOR_TTL_HOURS`）控制。
 
 ## 后端架构
 
@@ -68,14 +74,22 @@ vendor/zsxq-collector/       # 归档的 Go 采集器与 SQLite schema 参考
 - 仪表盘：`GET /api/dashboard`
 - 知识星球状态与登录：`/api/zsxq/status`、`/api/zsxq/token`、`/api/zsxq/login/qrcode`
 - 知识星球分组配置：`/api/zsxq/groups`、`/api/zsxq/groups/refresh`
-- 数据同步：`/api/sync/market`、`/api/sync/zsxq`、`/api/sync/analysis`、`/api/sync/all`
+- 数据同步（异步，WebSocket 进度）：
+  - `GET /api/data/sources`：三类数据源统计与任务状态
+  - `POST /api/sync/market`：当日 K 线（股票列表 + 行情快照）
+  - `POST /api/sync/sectors`：板块数据（东财成分 + 投研话题映射）
+  - `POST /api/sync/zsxq`：知识星球话题
+  - `POST /api/sync/all`：以上三步串联
+  - `GET /api/sync/current?sync_type=market|sectors|zsxq|all`：查询进行中任务
+  - `POST /api/sync/analysis`：板块映射 + LLM 异动分析（独立分析链路）
 - 展示查询：`/api/trade-dates`、`/api/sectors`、`/api/stocks`、`/api/stocks/{code}`
+- 知识星球当日流：`GET /api/research/daily-meta`、`GET /api/research/daily-posts`（按上海时区日历日与板块/个股归类）；热门个股检索：`GET /api/stocks/search?q=`
 
 ### 服务职责
 
 - `MarketService`
   - 同步股票主数据
-  - 同步涨幅榜快照到 `market_bars`
+  - 通过 AKShare **优先新浪财经**、失败回退东财，同步涨幅榜快照到 `market_bars`
   - 提供交易日列表、股票排行、个股详情
 - `ZsxqService`
   - 管理 token 状态
@@ -85,7 +99,8 @@ vendor/zsxq-collector/       # 归档的 Go 采集器与 SQLite schema 参考
   - 无 token 或 API 失败时，从旧 SQLite 回补
 - `AnalysisService`
   - 初始化板块目录
-  - 根据近期投研内容重建股票-板块映射
+  - 通过 AKShare **优先新浪财经**、失败回退东财，同步行业/概念板块成分到 `stock_sector_map`
+  - 根据近期投研内容重建股票-板块映射（话题分类器）
   - 结合行情、投研、LLM 输出异动分析
   - 持久化到 `stock_analysis`
 
@@ -108,13 +123,14 @@ vendor/zsxq-collector/       # 归档的 Go 采集器与 SQLite schema 参考
 ### Web 主流程
 
 ```
-AKShare 实时行情 ──→ market_bars / stock_profiles
+AKShare（新浪优先）行情快照 / 股票列表 ──→ market_bars / stock_profiles
+AKShare（新浪优先）行业·概念板块成分 ──→ stock_sector_map（source 为 akshare_*）
 知识星球 API ─────→ research_items / zsxq_groups
         │                │
         └─ 失败回退 ──→ 旧 SQLite 导入
 
 research_items + stock_profiles
-          └──────────────→ 板块分类 ──→ stock_sector_map
+          └──────────────→ 话题板块分类 ──→ stock_sector_map
 
 market_bars + research_items + stock_sector_map + LLM
           └──────────────────────────→ stock_analysis
@@ -156,8 +172,14 @@ npm run dev
 ### 离线同步
 
 ```bash
+# 全量（含 LLM 异动分析）
 python scripts/sync_all.py --days 7 --top-n 50
 python scripts/sync_all.py --days 14 --top-n 100 --no-llm
+
+# 独立流程
+python scripts/sync_all.py --only market --top-n 200
+python scripts/sync_all.py --only sectors --days 14 --akshare-full
+python scripts/sync_all.py --only zsxq --days 7
 ```
 
 ### 保留的旧版 CLI
@@ -170,17 +192,18 @@ python main.py --no-llm
 
 ## 前端功能
 
-`frontend/src/main.js` 当前已实现：
-
-- 仪表盘统计展示
-- 一键执行 `/api/sync/all`
-- 板块筛选
-- 交易日选择
-- 股票列表按涨幅展示
-- 单击展开个股详情
-- 双击折叠全部详情
-- 知识星球 token 缺失时展示登录引导
-- 拉取二维码并手动提交 `zsxq_access_token`
+- **知识星球当日流**（`#/`，`frontend/src/research-feed.js`）
+  - 默认首页：选择日期（默认服务端上海时区「今天」）、板块/个股两级 tab、帖子按发布时间倒序
+  - 本地「热门」置顶与默认分类：优先热门中有帖子的分类里 `last_published_at` 最新者
+- **股票看板**（`#/stocks`，`frontend/src/stocks.js`）
+  - 仪表盘统计展示
+  - 全量同步快捷入口（`/api/sync/all`）
+  - 板块筛选、交易日切换、股票列表与行内异动解读
+  - 知识星球 token 缺失时展示登录引导
+- **数据管理**（`#/data`，`frontend/src/data-sources.js`）
+  - 三类数据源独立展示统计
+  - 分别手动触发 K 线 / 板块 / 知识星球同步
+  - 各流程独立进度条，可并行执行
 
 ## 配置
 
@@ -191,6 +214,8 @@ python main.py --no-llm
 - `LEGACY_ZSXQ_DB_PATH`：旧知识星球 SQLite 路径，默认 `data/quantaly`
 - `ZSXQ_LOGIN_URL`：知识星球登录页，默认 `https://wx.zsxq.com/`
 - `ZSXQ_TOKEN`：知识星球 access token
+- `ASTOCK_AKSHARE_SECTOR_TTL_HOURS`：AKShare 板块成分缓存时间（小时），默认 24
+- `ASTOCK_TUSHARE_SECTOR_TTL_HOURS`：兼容旧名，与上一项等价
 - `ZHIPU_API_KEY`：智谱 API Key
 - `FEISHU_WEBHOOK_URL`：飞书机器人 Webhook
 
@@ -198,7 +223,7 @@ python main.py --no-llm
 
 | 数据源 | 当前用途 | 接入方式 |
 |--------|----------|----------|
-| AKShare | A股行情、股票资料 | Python 库 |
+| AKShare | 列表/快照/日线/板块成分：**优先新浪财经**，失败回退东方财富 | `akshare` Python 库（无需 Token） |
 | 知识星球 API | 星球列表、话题同步 | `requests` + Cookie Token |
 | 旧 SQLite | 知识星球回补导入 | `storage/database.py` / `sqlite3` |
 | 智谱AI | 个股异动解读 | `interpreters/llm_interpreter.py` |
