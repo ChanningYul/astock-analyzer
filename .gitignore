@@ -64,3 +64,6 @@ doc/
 
 # Frontend local dev overrides (Vite)
 frontend/.env.development.local
+
+# Docker test env (local secrets / overrides)
+deploy/.env.test

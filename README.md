@@ -132,6 +132,63 @@ python main.py -n 20 -d 14 --llm --push
 python main.py --no-llm
 ```
 
+## 测试环境一键部署（Docker）
+
+适用于 Ubuntu 等 Linux 本机或 CI：单端口 `8080` 访问前后端，DuckDB 数据持久化在 Docker volume。
+
+### 前置：安装 Docker（Ubuntu 24.04 示例）
+
+```bash
+./scripts/install-docker.sh
+```
+
+安装后若提示加入 `docker` 组，重新登录 shell 可免 `sudo`；否则脚本会自动尝试 `sudo docker`。
+
+### 一键启动（双容器：API + Nginx，推荐）
+
+```bash
+make test-up
+# 或
+./scripts/test-env-up.sh
+```
+
+首次运行会自动从 `deploy/.env.test.example` 生成 `deploy/.env.test`。
+
+- 页面：<http://127.0.0.1:8080/>
+- 健康检查：<http://127.0.0.1:8080/api/health>
+
+### 导入种子数据（可选）
+
+```bash
+make test-seed
+# 或 ./scripts/test-env-seed.sh
+```
+
+默认同步 L1 行情（`market`，跳过 LLM，需外网 AKShare）。更多档位见 `deploy/seed/README.md`。
+
+### 常用命令
+
+| 命令 | 说明 |
+|------|------|
+| `make test-down` | 停止测试环境 |
+| `make test-logs` | 查看容器日志 |
+| `make test-single-up` | 单容器简化版（Nginx + Uvicorn 同镜像） |
+| `make test-single-down` | 停止单容器环境 |
+
+### 目录说明
+
+```
+deploy/
+├── Dockerfile                  # 多阶段：frontend / api / web / single
+├── docker-compose.test.yml     # 双容器测试栈（默认）
+├── docker-compose.single.yml   # 单容器简化栈
+├── nginx/                      # 反代与 WebSocket 配置
+├── .env.test.example           # 环境变量模板
+└── seed/                       # 可选离线 DuckDB 快照
+```
+
+CI 会在 push/PR 时运行 `.github/workflows/test-env-smoke.yml`，验证 build、health 与首页可访问。
+
 ## API 概览
 
 `app/main.py` 当前提供以下主要接口：

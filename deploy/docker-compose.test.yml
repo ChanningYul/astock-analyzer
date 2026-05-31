@@ -1,0 +1,38 @@
+name: astock-test
+
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: api
+    env_file:
+      - .env.test
+    volumes:
+      - astock-data:/app/data
+      - astock-log:/app/log
+    restart: unless-stopped
+    networks:
+      - astock-net
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: web
+    ports:
+      - "${ASTOCK_TEST_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - astock-net
+
+volumes:
+  astock-data:
+  astock-log:
+
+networks:
+  astock-net:
+    driver: bridge

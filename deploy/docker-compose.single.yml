@@ -1,0 +1,20 @@
+name: astock-test-single
+
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: single
+    env_file:
+      - .env.test
+    ports:
+      - "${ASTOCK_TEST_PORT:-8080}:80"
+    volumes:
+      - astock-data:/app/data
+      - astock-log:/app/log
+    restart: unless-stopped
+
+volumes:
+  astock-data:
+  astock-log:
