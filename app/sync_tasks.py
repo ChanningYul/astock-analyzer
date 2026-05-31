@@ -15,7 +15,7 @@ from app.services.zsxq_service import ZsxqService
 
 logger = logging.getLogger(__name__)
 
-SYNC_TYPES = ('all', 'market', 'sectors', 'zsxq')
+SYNC_TYPES = ('all', 'market', 'sectors', 'zsxq', 'enrichment')
 
 
 def execute_market_sync(payload: dict, report_progress) -> dict:
@@ -57,6 +57,38 @@ def execute_zsxq_sync(payload: dict, report_progress) -> dict:
         db.close()
 
 
+def _execute_enrichment_inline(db, payload: dict, report_progress) -> dict:
+    """在已有 session 内执行增强数据同步（供 sync_all 调用）。"""
+    from app.services.enrichment_service import EnrichmentService
+    svc = EnrichmentService(db)
+
+    report_progress('valuation', 47, '正在同步估值数据...')
+    valuation = svc.sync_valuation()
+
+    report_progress('fund_flow', 51, '正在同步资金流向...')
+    fund_flow = svc.sync_fund_flow(days=int(payload.get('days', 5)))
+
+    report_progress('hot_signals', 54, '正在同步热点信号...')
+    hot_signals = svc.sync_hot_signals()
+
+    report_progress('northbound', 57, '正在同步北向资金...')
+    northbound = svc.sync_northbound()
+
+    report_progress('industry', 60, '正在同步行业排名...')
+    industry = svc.sync_industry_ranking()
+
+    return {'valuation': valuation, 'fund_flow': fund_flow, 'hot_signals': hot_signals,
+            'northbound': northbound, 'industry': industry}
+
+
+def execute_enrichment_sync(payload: dict, report_progress) -> dict:
+    db = SessionLocal()
+    try:
+        return _execute_enrichment_inline(db, payload, report_progress)
+    finally:
+        db.close()
+
+
 def execute_sync_all(payload: dict, report_progress) -> dict:
     db = SessionLocal()
     try:
@@ -64,16 +96,19 @@ def execute_sync_all(payload: dict, report_progress) -> dict:
         zsxq_service = ZsxqService(db)
         analysis_service = AnalysisService(db)
 
-        report_progress('stock_master', 15, '正在同步股票基础信息...')
+        report_progress('stock_master', 10, '正在同步股票基础信息...')
         stock_master = market_service.sync_stock_master()
 
-        report_progress('market', 35, '正在同步当日K线行情...')
+        report_progress('market', 25, '正在同步当日K线行情...')
         market = market_service.sync_market_snapshot(limit=max(int(payload.get('top_n', 50)), 200))
 
-        report_progress('zsxq', 55, '正在同步知识星球数据...')
+        report_progress('enrichment', 45, '正在同步增强数据（估值/资金流/热点）...')
+        enrichment = _execute_enrichment_inline(db, payload, report_progress)
+
+        report_progress('zsxq', 65, '正在同步知识星球数据...')
         zsxq = zsxq_service.sync_topics(days=int(payload.get('days', 7)))
 
-        report_progress('mapping', 75, '正在重建板块映射...')
+        report_progress('mapping', 85, '正在重建板块映射...')
         mapping = analysis_service.rebuild_sector_mappings(
             days=max(int(payload.get('days', 7)), 7),
             tushare_full_refresh=bool(payload.get('tushare_full_refresh', payload.get('akshare_full_refresh', False))),
@@ -83,6 +118,7 @@ def execute_sync_all(payload: dict, report_progress) -> dict:
             'ok': True,
             'stock_master': stock_master,
             'market': market,
+            'enrichment': enrichment,
             'zsxq': zsxq,
             'mapping': mapping,
         }
@@ -97,6 +133,8 @@ def execute_sync_by_type(sync_type: str, payload: dict, report_progress) -> dict
         return execute_sectors_sync(payload, report_progress)
     if sync_type == 'zsxq':
         return execute_zsxq_sync(payload, report_progress)
+    if sync_type == 'enrichment':
+        return execute_enrichment_sync(payload, report_progress)
     if sync_type == 'all':
         return execute_sync_all(payload, report_progress)
     raise ValueError(f'未知同步类型: {sync_type}')

@@ -153,7 +153,7 @@ class MarketService:
             bar.amount = self._to_float(row.get('amount'))
             bar.pct_change = self._to_float(row.get('pct_change'))
             bar.rank_no = rank_no
-            bar.source = 'akshare'
+            bar.source = row.get('_source', 'akshare') or 'akshare'
             count += 1
 
         self.session.commit()

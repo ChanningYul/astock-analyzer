@@ -126,6 +126,89 @@ class StockAnalysis(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class StockValuation(Base):
+    __tablename__ = 'stock_valuations'
+    __table_args__ = (UniqueConstraint('code', 'trade_date', name='uq_stock_valuation_date'),)
+
+    code: Mapped[str] = mapped_column(String(20), primary_key=True)
+    trade_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), default='')
+    pe_ttm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pb: Mapped[float | None] = mapped_column(Float, nullable=True)
+    total_market_cap: Mapped[float | None] = mapped_column(Float, nullable=True)
+    float_market_cap: Mapped[float | None] = mapped_column(Float, nullable=True)
+    turnover_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    limit_up_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    limit_down_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    close_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source: Mapped[str] = mapped_column(String(30), default='tencent')
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class FundFlow(Base):
+    __tablename__ = 'fund_flows'
+    __table_args__ = (UniqueConstraint('stock_code', 'trade_date', name='uq_fund_flow_date'),)
+
+    flow_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    stock_code: Mapped[str] = mapped_column(String(20), index=True)
+    trade_date: Mapped[date] = mapped_column(Date, index=True)
+    main_net: Mapped[float | None] = mapped_column(Float, nullable=True)
+    large_net: Mapped[float | None] = mapped_column(Float, nullable=True)
+    medium_net: Mapped[float | None] = mapped_column(Float, nullable=True)
+    small_net: Mapped[float | None] = mapped_column(Float, nullable=True)
+    super_large_net: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source: Mapped[str] = mapped_column(String(30), default='eastmoney')
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class HotStockSignal(Base):
+    __tablename__ = 'hot_stock_signals'
+    __table_args__ = (UniqueConstraint('stock_code', 'trade_date', name='uq_hot_signal_date'),)
+
+    signal_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    stock_code: Mapped[str] = mapped_column(String(20), index=True)
+    stock_name: Mapped[str] = mapped_column(String(100), default='')
+    trade_date: Mapped[str] = mapped_column(String(20), index=True)
+    reason_tags: Mapped[str] = mapped_column(Text, default='')
+    close_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pct_change: Mapped[float | None] = mapped_column(Float, nullable=True)
+    turnover_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    amount: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source: Mapped[str] = mapped_column(String(30), default='ths')
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class NorthboundFlow(Base):
+    __tablename__ = 'northbound_flows'
+    __table_args__ = (UniqueConstraint('trade_date', 'minute', name='uq_northbound_min'),)
+
+    flow_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    trade_date: Mapped[str] = mapped_column(String(20), index=True)
+    minute: Mapped[str] = mapped_column(String(10))
+    hgt_net: Mapped[float | None] = mapped_column(Float, nullable=True)
+    sgt_net: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source: Mapped[str] = mapped_column(String(30), default='ths')
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class IndustryRanking(Base):
+    __tablename__ = 'industry_rankings'
+
+    ranking_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    trade_date: Mapped[date] = mapped_column(Date, index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    code: Mapped[str] = mapped_column(String(20), default='')
+    pct_change: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rise_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    fall_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    main_net: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lead_stock: Mapped[str] = mapped_column(String(100), default='')
+    lead_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source: Mapped[str] = mapped_column(String(30), default='eastmoney')
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
 class AuthSession(Base):
     __tablename__ = 'auth_sessions'
 

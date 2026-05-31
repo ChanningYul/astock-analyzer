@@ -17,13 +17,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal, get_db, init_db
-from app.models import AuthSession, MarketBar, ResearchItem, Sector, StockAnalysis, StockProfile, StockSector, ZsxqGroup
+from app.models import AuthSession, FundFlow, HotStockSignal, IndustryRanking, MarketBar, NorthboundFlow, ResearchItem, Sector, StockAnalysis, StockProfile, StockSector, StockValuation, ZsxqGroup
 from app.schemas import GroupConfigRequest, SyncRequest, TokenUpdateRequest
 from app.services.common import parse_datetime
 from app.services.analysis_service import AnalysisService
 from app.services.market_service import MarketService
 from app.services.research_feed_service import daily_meta_payload, daily_posts_payload, parse_calendar_date, sh_today
 from app.services.zsxq_service import ZsxqService
+from app.services.enrichment_service import EnrichmentService
 from app.sync_tasks import DataSyncTaskManager
 
 
@@ -310,6 +311,8 @@ def dashboard(db: Session = Depends(get_db)) -> dict:
     stock_count = db.execute(select(func.count(MarketBar.bar_id))).scalar() or 0
     topic_count = db.execute(select(func.count(ResearchItem.item_id))).scalar() or 0
     analysis_count = db.execute(select(func.count(StockAnalysis.analysis_id))).scalar() or 0
+    valuation_count = db.execute(select(func.count(StockValuation.code))).scalar() or 0
+    fundflow_count = db.execute(select(func.count(FundFlow.flow_id))).scalar() or 0
     sectors = db.execute(select(Sector.name).order_by(Sector.name)).all()
     groups = db.execute(select(func.count(ZsxqGroup.group_id))).scalar() or 0
     return {
@@ -319,6 +322,8 @@ def dashboard(db: Session = Depends(get_db)) -> dict:
             'market_bars': stock_count,
             'research_items': topic_count,
             'analysis_items': analysis_count,
+            'valuations': valuation_count,
+            'fund_flows': fundflow_count,
             'groups': groups,
         },
         'auth': zsxq_service.get_status(),
@@ -531,6 +536,19 @@ def data_sources(db: Session = Depends(get_db)) -> dict:
                     'groups': db.execute(select(func.count(ZsxqGroup.group_id))).scalar() or 0,
                 },
                 'task': data_sync_manager.get_task_snapshot('zsxq'),
+            },
+            {
+                'id': 'enrichment',
+                'name': '增强数据',
+                'description': '估值(PE/PB)、资金流向、热点信号、北向资金、行业排名。',
+                'stats': {
+                    'valuations': db.execute(select(func.count(StockValuation.code))).scalar() or 0,
+                    'fund_flows': db.execute(select(func.count(FundFlow.flow_id))).scalar() or 0,
+                    'hot_signals': db.execute(select(func.count(HotStockSignal.signal_id))).scalar() or 0,
+                    'northbound': db.execute(select(func.count(NorthboundFlow.flow_id))).scalar() or 0,
+                    'industry_rankings': db.execute(select(func.count(IndustryRanking.ranking_id))).scalar() or 0,
+                },
+                'task': data_sync_manager.get_task_snapshot('enrichment'),
             },
         ],
         'auth': zsxq_service.get_status(),
@@ -770,3 +788,58 @@ def current_stock_analysis_task(
         bool(task),
     )
     return {'ok': True, 'task': task}
+
+
+# ── Enrichment API ────────────────────────────────────────────────
+
+@app.post('/api/sync/enrichment')
+async def sync_enrichment(payload: SyncRequest) -> dict:
+    task, reused = await data_sync_manager.create('enrichment', payload.model_dump())
+    return _sync_task_response(task, reused)
+
+
+@app.get('/api/stocks/{code}/valuation')
+def stock_valuation(code: str, db: Session = Depends(get_db)) -> dict:
+    svc = EnrichmentService(db)
+    val = svc.get_valuation(code)
+    if val is None:
+        return {'ok': True, 'data': None}
+    return {
+        'ok': True,
+        'data': {
+            'code': val.code,
+            'name': val.name,
+            'trade_date': str(val.trade_date),
+            'pe_ttm': val.pe_ttm,
+            'pb': val.pb,
+            'total_market_cap': val.total_market_cap,
+            'float_market_cap': val.float_market_cap,
+            'turnover_rate': val.turnover_rate,
+            'limit_up_price': val.limit_up_price,
+            'limit_down_price': val.limit_down_price,
+        },
+    }
+
+
+@app.get('/api/stocks/{code}/fund-flow')
+def stock_fund_flow(code: str, days: int = Query(default=5, ge=1, le=30), db: Session = Depends(get_db)) -> dict:
+    svc = EnrichmentService(db)
+    return {'ok': True, 'data': svc.get_fund_flow(code, days)}
+
+
+@app.get('/api/hot-signals')
+def hot_signals(date: str | None = Query(default=None), db: Session = Depends(get_db)) -> dict:
+    svc = EnrichmentService(db)
+    return {'ok': True, 'data': svc.get_hot_signals(date)}
+
+
+@app.get('/api/northbound')
+def northbound(date: str | None = Query(default=None), db: Session = Depends(get_db)) -> dict:
+    svc = EnrichmentService(db)
+    return {'ok': True, 'data': svc.get_northbound(date)}
+
+
+@app.get('/api/industry-ranking')
+def industry_ranking(date: str | None = Query(default=None), db: Session = Depends(get_db)) -> dict:
+    svc = EnrichmentService(db)
+    return {'ok': True, 'data': svc.get_industry_rankings(date)}
